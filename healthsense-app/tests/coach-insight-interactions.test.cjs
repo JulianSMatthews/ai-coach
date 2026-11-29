@@ -100,9 +100,11 @@ function componentHarness(componentPath, request, initialProps = {}) {
   const Component = load(componentPath).default;
   const text = node => node == null || typeof node === 'boolean' ? '' : Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'object' ? text(node.props?.children) : String(node);
   const all = (node, predicate) => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(child => all(child, predicate)) : [...(predicate(node) ? [node] : []), ...all(node.props?.children, predicate)];
-  const canonical = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? Array.from(node, canonical) : {
+  const canonical = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? Array.from(node).filter(child => child != null && typeof child !== 'boolean').map(canonical) : {
     type: typeof node.type === 'symbol' ? 'fragment' : node.type,
     className: node.props.className, ariaHidden: node.props['aria-hidden'],
+    ariaLabel: node.props['aria-label'], role: node.props.role,
+    style: node.props.style && JSON.parse(JSON.stringify(node.props.style)),
     viewBox: node.props.viewBox, d: node.props.d, children: canonical(node.props.children),
   };
   const cleanup = instance => { instance.alive = false; instance.slots.forEach(slot => slot?.cleanup?.()); };
@@ -160,6 +162,11 @@ function componentHarness(componentPath, request, initialProps = {}) {
     rows: () => all(tree, node => node.type === 'article').map(node => ({
       label: node.props['aria-label'], text: text(node), className: node.props.className,
       description: node.props['aria-roledescription'],
+    })),
+    cards: () => all(tree, node => node.type === 'article').map(canonical),
+    guidanceRegions: () => all(tree, node => node.props?.role === 'region').map(node => ({
+      label: node.props['aria-label'], tabIndex: node.props.tabIndex,
+      live: node.props['aria-live'], busy: node.props['aria-busy'],
     })),
     sections: () => all(tree, node => node.props?.className?.split(' ').includes('guidance-reveal')).map(canonical),
     roles: () => all(tree, node => node.props?.role).map(node => node.props.role),
@@ -316,7 +323,7 @@ test('one concept needs no carousel navigation and keyboard movement stays on it
   assert.equal(coachingCalls(h).length, 1);
 });
 
-test('Insight embeds the same AI action, icon and animation inside each concept card without a second frame', async t => {
+test('Insight and manual guidance use the same card, header, scrollable body, action and animation', async t => {
   const long = { cached: true, action: 'AI action\n' + 'Long step continues '.repeat(35), reflection: 'Consider this\n' + 'A thoughtful question '.repeat(10) + '?' };
   const selected = sample({ offTrackCount: 1 });
   const h = harness(async () => selected, async body => ai(body, long));
@@ -333,10 +340,17 @@ test('Insight embeds the same AI action, icon and animation inside each concept 
   t.after(() => { h.unmount(); manual.unmount(); });
   await h.flush(); await manual.flush(); await manual.click('Concept 1:');
   assert.equal(h.sections().length, 1);
-  assert.deepEqual(h.sections()[0].children, manual.sections()[0].children);
+  assert.deepEqual(h.sections(), manual.sections());
   assert.match(h.sections()[0].className, /guidance-reveal/);
   assert.doesNotMatch(h.sections()[0].className, /\bborder\b|rounded/);
-  assert.match(manual.sections()[0].className, /\bborder\b/);
+  assert.equal(h.cards().length, 1);
+  assert.equal(manual.cards().length, 1);
+  assert.deepEqual(h.cards()[0].children, manual.cards()[0].children);
+  assert.equal(h.cards()[0].className, manual.cards()[0].className);
+  assert.deepEqual(h.guidanceRegions(), [{ label: 'Concept 1 guidance', tabIndex: 0, live: 'polite', busy: false }]);
+  assert.deepEqual(h.guidanceRegions(), manual.guidanceRegions());
+  assert.equal(h.cards()[0].ariaLabel, 'Concept 1: off track');
+  assert.equal(manual.cards()[0].ariaLabel, 'Concept 1 guidance');
   assert.match(h.rows()[0].className, /\bborder\b/);
   assert.match(h.rows()[0].text, /Purpose\s+Concept 1\s+One small step/);
   assert.ok(h.rows()[0].text.includes(long.action));

@@ -3,8 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CoachInsightConcept, CoachInsightResponse, PillarProgressGuidance } from "@/lib/api";
 import { requestConceptGuidance } from "@/lib/pillarProgress";
-import { getPillarPalette } from "@/lib/pillars";
-import PillarIcon from "@/components/PillarIcon";
+import ConceptGuidanceCard from "@/components/ConceptGuidanceCard";
 import ConceptGuidanceSections from "@/components/ConceptGuidanceSections";
 
 const MAX_FOCUS_CONCEPTS = 6;
@@ -69,7 +68,6 @@ function ConceptGuidance({ userId, concept, weekStart, through, onRefresh }: {
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const { pillar_key: pillarKey, concept_key: conceptKey } = concept;
-  const palette = getPillarPalette(pillarKey);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -95,30 +93,19 @@ function ConceptGuidance({ userId, concept, weekStart, through, onRefresh }: {
   }, [userId, pillarKey, conceptKey, weekStart, through, retry]);
 
   return (
-    <article className="flex min-h-0 min-w-0 w-full shrink-0 snap-center snap-always flex-col rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6" aria-label={`${concept.label}: off track`} aria-roledescription="slide">
-      <div className="flex shrink-0 items-center gap-3 border-b border-[var(--border)] pb-5">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full" style={{ color: palette.accent, backgroundColor: palette.bg }}>
-          <PillarIcon pillarKey={pillarKey} className="h-6 w-6" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="text-xs text-[var(--text-secondary)]">{concept.pillar_label || palette.label}</p>
-          <h2 className="mt-0.5 text-xl font-semibold leading-snug text-[var(--text-primary)]">{concept.label}</h2>
-        </div>
-      </div>
-      <div className="coach-scrollbar mt-5 min-h-0 flex-1 overflow-y-auto overscroll-y-contain rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2" role="region" aria-label={`${concept.label} guidance`} tabIndex={0} aria-live="polite" aria-busy={loading}>
-        {loading ? <p role="status" className="px-1 text-base leading-7 text-[var(--text-secondary)]">Preparing guidance for {concept.label.toLowerCase()}…</p> : null}
-        {error ? (
-          <div>
-            <p role="alert" className="text-sm leading-6 text-[var(--text-primary)]">{error}</p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <button type="button" onClick={() => setRetry((value) => value + 1)} className="min-h-11 rounded-full border border-[var(--border-strong)] px-5 py-2 text-sm font-semibold">Try again</button>
-              <button type="button" onClick={onRefresh} className="min-h-11 px-2 text-sm font-semibold underline underline-offset-4">Refresh insights</button>
-            </div>
+    <ConceptGuidanceCard pillarKey={pillarKey} pillarLabel={concept.pillar_label} conceptLabel={concept.label} ariaLabel={`${concept.label}: off track`} loading={loading} slide>
+      {loading ? <p role="status" className="px-1 text-base leading-7 text-[var(--text-secondary)]">Preparing guidance for {concept.label.toLowerCase()}…</p> : null}
+      {error ? (
+        <div>
+          <p role="alert" className="text-sm leading-6 text-[var(--text-primary)]">{error}</p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button type="button" onClick={() => setRetry((value) => value + 1)} className="min-h-11 rounded-full border border-[var(--border-strong)] px-5 py-2 text-sm font-semibold">Try again</button>
+            <button type="button" onClick={onRefresh} className="min-h-11 px-2 text-sm font-semibold underline underline-offset-4">Refresh insights</button>
           </div>
-        ) : null}
-        {guidance ? <ConceptGuidanceSections guidance={guidance} embedded /> : null}
-      </div>
-    </article>
+        </div>
+      ) : null}
+      {guidance ? <ConceptGuidanceSections guidance={guidance} embedded /> : null}
+    </ConceptGuidanceCard>
   );
 }
 

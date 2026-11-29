@@ -14,6 +14,7 @@ const paletteCode = compile('src/lib/pillars.ts');
 const iconCode = compile('src/components/PillarIcon.tsx');
 const guidanceIconCode = compile('src/components/GuidanceIcon.tsx');
 const guidanceSectionsCode = compile('src/components/ConceptGuidanceSections.tsx');
+const guidanceCardCode = compile('src/components/ConceptGuidanceCard.tsx');
 
 function sample() {
   const concept = (key, label, score, extra = {}) => ({
@@ -85,13 +86,20 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
       return name === '@/components/GuidanceIcon' ? guidanceIconExports : require(name);
     },
   });
+  const guidanceCardExports = {};
+  vm.runInNewContext(guidanceCardCode, {
+    exports: guidanceCardExports,
+    require(name) {
+      return name === '@/lib/pillars' ? paletteExports : name === '@/components/PillarIcon' ? iconExports : require(name);
+    },
+  });
   const exports = {};
   vm.runInNewContext(componentCode, {
     exports, AbortController, URLSearchParams, fetch: fetcher, Error,
     requestAnimationFrame: fn => frames.push(fn),
     require(name) {
       if (name === './PillarProgressPanel.module.css') return { default: { pillarSurface: 'pillar-surface', scoreCircle: 'score-circle', guidanceReveal: 'guidance-reveal', reflectionReveal: 'reflection-reveal' } };
-      return name === 'react' ? react : name === '@/lib/pillarProgress' ? helperExports : name === '@/lib/pillars' ? paletteExports : name === '@/components/PillarIcon' ? iconExports : name === '@/components/ConceptGuidanceSections' ? guidanceSectionsExports : require(name);
+      return name === 'react' ? react : name === '@/lib/pillarProgress' ? helperExports : name === '@/lib/pillars' ? paletteExports : name === '@/components/PillarIcon' ? iconExports : name === '@/components/ConceptGuidanceSections' ? guidanceSectionsExports : name === '@/components/ConceptGuidanceCard' ? guidanceCardExports : require(name);
     },
   });
   const text = node => node == null || typeof node === 'boolean' ? '' : Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'object' ? text(node.props?.children) : String(node);
@@ -125,7 +133,8 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
     rows: () => all(tree, node => node.type === 'article').map(node => ({
       label: node.props['aria-label'], style: node.props.style, className: node.props.className, text: text(node).replace(/\s+/g, ' ').trim(),
       grids: all(node, child => child.props?.style?.gridTemplateColumns).map(child => child.props.style.gridTemplateColumns),
-      buttons: all(node, child => child.type === 'button').map(child => child.props['aria-label']),
+      buttons: all(node, child => child.type === 'button').map(child => child.props['aria-label'] || text(child).trim()),
+      buttonItems: all(node, child => child.type === 'button').map(child => ({ label: child.props['aria-label'] || text(child).trim(), className: child.props.className || '' })),
       buttonClasses: all(node, child => child.type === 'button').map(child => child.props.className || ''),
       summaries: all(node, child => child.type === 'summary').map(child => text(child).trim()),
       scoreLabels: all(node, child => child.props?.role === 'img').map(child => child.props['aria-label']),
@@ -150,6 +159,10 @@ test('opening progress shows only pillars and opening concept scores does not ge
   assert.equal(h.calls[0].options.method, undefined);
   assert.ok(h.buttons().some(label => /^Purpose:.*View concepts$/.test(label)));
   assert.ok(h.buttons().some(label => /^Resilience:.*View concepts$/.test(label)));
+  assert.equal(h.rows().length, 1);
+  assert.equal(h.rows()[0].label, 'Pillar progress overview');
+  assert.match(h.rows()[0].text, /Pillar progress/);
+  assert.ok(h.rows()[0].buttons.includes('Edit goals'));
   assert.doesNotMatch(h.text(), /Values|Contribution|Adaptability/);
   await h.click('Purpose:');
   assert.equal(h.calls.length, 1);
@@ -166,7 +179,8 @@ test('cue-card entry opens the requested pillar and Back returns to the overview
   assert.ok(h.buttons().includes('Contribution: Needs attention, 0 out of 100. Get guidance'));
   assert.ok(!h.buttons().some(label => label.startsWith('Adaptability:')));
   await h.click('Back to pillars');
-  assert.equal(h.rows().length, 2);
+  assert.equal(h.rows().length, 1);
+  assert.equal(h.rows()[0].label, 'Pillar progress overview');
   assert.match(h.focused.at(-1), /^Purpose:.*View concepts$/);
   assert.doesNotMatch(h.text(), /Values|Contribution|Adaptability/);
   await h.click('Resilience:');
@@ -177,7 +191,8 @@ test('cue-card entry opens the requested pillar and Back returns to the overview
 test('an unavailable cue-card pillar falls back to the overview', async t => {
   const h = harness(undefined, sample(), { initialPillarKey: 'nutrition' });
   t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.rows().length, 2);
+  assert.equal(h.rows().length, 1);
+  assert.equal(h.rows()[0].label, 'Pillar progress overview');
   assert.ok(h.buttons().some(label => /^Purpose:.*View concepts$/.test(label)));
   assert.equal(h.calls.length, 1);
 });
@@ -292,16 +307,19 @@ test('overview shows only pillars and each pillar exposes every optional and his
     concepts: concepts.map(concept_key => ({ ...template.concepts[0], concept_key, label: conceptLabel(concept_key),
       is_historical: ['self_awareness', 'direction_vision', 'support_openness'].includes(concept_key) })) }));
   const h = harness(undefined, data); t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.rows().length, 6);
-  assert.deepEqual(h.rows().map(row => row.label), Object.keys(definitions).map(key => `${key} progress`));
-  for (const row of h.rows()) {
-    assert.equal(row.buttons.length, 1);
-    assert.match(row.buttons[0], /View concepts$/);
-    assert.ok(row.icons.length >= 1);
-    assert.ok(row.icons.every(icon => String(icon) === 'true'));
-  }
-  assert.equal(h.rows().find(row => row.label === 'reflection progress').style['--pillar-background'], '#f2efff');
-  assert.equal(h.rows().find(row => row.label === 'nutrition progress').style['--pillar-background'], '#fff4e6');
+  assert.equal(h.rows().length, 1);
+  const overview = h.rows()[0];
+  assert.equal(overview.label, 'Pillar progress overview');
+  assert.match(overview.className, /rounded-\[30px\]/);
+  assert.ok(overview.className.split(' ').includes('border'));
+  assert.match(overview.text, /Pillar progress/);
+  assert.match(overview.text, /Week to date/);
+  assert.ok(overview.buttons.includes('Edit goals'));
+  const pillarButtons = overview.buttonItems.filter(button => /View concepts$/.test(button.label));
+  assert.deepEqual(pillarButtons.map(button => button.label.split(':')[0]), Object.keys(definitions));
+  assert.ok(pillarButtons.every(button => !button.className.split(' ').includes('border') && !/\brounded-/.test(button.className)));
+  assert.ok(overview.icons.length >= 6);
+  assert.ok(overview.icons.every(icon => String(icon) === 'true'));
   assert.doesNotMatch(h.text(), /Question about|daily check-ins complete|Scores use your recorded/);
   assert.equal(h.calls.length, 1);
   for (const [key, concepts] of Object.entries(definitions)) {
