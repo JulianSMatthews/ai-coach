@@ -211,12 +211,12 @@ test('Insight and manual Get guidance render identical AI text, cards, icons and
     ? ai(JSON.parse(options.body), long) : progress, { initialPillarKey: 'purpose' });
   t.after(() => { h.unmount(); manual.unmount(); });
   await h.flush(); await manual.flush(); await manual.click('Concept 1:');
-  assert.equal(h.sections().length, 2);
+  assert.equal(h.sections().length, 1);
   assert.deepEqual(h.sections(), manual.sections());
   assert.ok(h.rows()[0].text.includes(long.action));
-  assert.ok(h.rows()[0].text.includes(long.reflection));
-  assert.match(h.text(), /One small step.*A moment to reflect/);
-  assert.doesNotMatch(h.text(), /HIDDEN INSIGHT|What would help you work towards/);
+  assert.ok(!h.rows()[0].text.includes(long.reflection));
+  assert.match(h.text(), /One small step/);
+  assert.doesNotMatch(h.text(), /A moment to reflect|HIDDEN INSIGHT|What would help you work towards/);
 });
 
 test('each card loads independently and retries only its failed AI request', async t => {

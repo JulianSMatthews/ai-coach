@@ -211,8 +211,7 @@ test('only the tapped concept generates guidance and both back levels restore fo
   await h.click('Contribution:');
   assert.deepEqual(JSON.parse(h.calls[1].options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection' });
   assert.match(h.text(), /Step for contribution_connection/);
-  assert.match(h.text(), /Reflect on contribution_connection/);
-  assert.doesNotMatch(h.text(), /Step for values_alignment|HIDDEN INSIGHT/);
+  assert.doesNotMatch(h.text(), /Reflect on contribution_connection|Step for values_alignment|HIDDEN INSIGHT/);
   await h.click('Back to concepts');
   assert.equal(h.focused.at(-1), 'Contribution: Needs attention, 0 out of 100. Get guidance');
   assert.ok(h.buttons().includes('Values: On track, 100 out of 100. Get guidance'));
@@ -238,19 +237,16 @@ test('back aborts pending guidance and an ignored late response cannot replace a
   assert.match(h.text(), /NEW GUIDANCE/); assert.doesNotMatch(h.text(), /OLD GUIDANCE/);
 });
 
-test('scored guidance shows only the step and reflection with staggered reveal classes', async t => {
+test('scored guidance shows only one small step with a reveal animation', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush(); await h.click('Purpose:'); await h.click('Contribution:');
-  assert.deepEqual(h.guidanceHeadings(), ['One small step', 'A moment to reflect']);
-  assert.doesNotMatch(h.text(), /Your insight|HIDDEN INSIGHT|Question about|days answered|Your check-ins this week|How the purpose score is made/);
-  assert.equal(h.reveals().length, 2);
-  assert.ok(!h.reveals()[0].includes('reflection-reveal'));
-  assert.ok(h.reveals()[1].includes('reflection-reveal'));
+  assert.deepEqual(h.guidanceHeadings(), ['One small step']);
+  assert.doesNotMatch(h.text(), /A moment to reflect|Reflect on|Your insight|HIDDEN INSIGHT|Question about|days answered|Your check-ins this week|How the purpose score is made/);
+  assert.equal(h.reveals().length, 1);
 });
 
-test('guidance reveal is finite, staggered and disabled for reduced motion', () => {
+test('guidance reveal is finite and disabled for reduced motion', () => {
   const css = fs.readFileSync('src/components/PillarProgressPanel.module.css', 'utf8');
   assert.match(css, /animation:\s*guidanceReveal 420ms[^;]*both;/);
-  assert.match(css, /animation-delay:\s*150ms;/);
   assert.doesNotMatch(css, /infinite/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.guidanceReveal\s*\{\s*animation:\s*none;/);
 });

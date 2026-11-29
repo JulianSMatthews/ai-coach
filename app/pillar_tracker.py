@@ -2261,6 +2261,7 @@ def _latest_generated_daily_pillar_quote(
     anchor: date,
     *,
     source_cache_keys: set[str] | None = None,
+    allow_previous_dates: bool = True,
 ) -> str:
     normalized_pillar_key = str(pillar_key or "").strip().lower()
     allowed_sources = {str(value or "").strip() for value in (source_cache_keys or set()) if str(value or "").strip()}
@@ -2280,7 +2281,7 @@ def _latest_generated_daily_pillar_quote(
         .first()
     )
     quote = _stored_generated_daily_pillar_quote(getattr(exact_row, "quote", None)) if row_matches_source(exact_row) else ""
-    if quote:
+    if quote or not allow_previous_dates:
         return quote
     latest_query = session.query(PillarCueQuote).filter(
         PillarCueQuote.user_id == int(user_id),
@@ -2418,6 +2419,8 @@ def _daily_pillar_quote(
                     key,
                     anchor,
                     source_cache_keys=cache_sources,
+                    # An older saved cue must not pin the daily bank rotation.
+                    allow_previous_dates=key not in _QUOTE_LED_PILLARS,
                 )
                 if latest_cached:
                     return latest_cached
