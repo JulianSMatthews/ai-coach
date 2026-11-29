@@ -281,26 +281,26 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
             </details> : null}
           </div>
         ) : pillarDetail ? (
-          <div className="space-y-5">
-            <div className={`${styles.pillarSurface} rounded-[28px] p-6`} style={{ "--pillar-background": getPillarPalette(pillarDetail.pillar_key).bg } as CSSProperties}>
+          <article aria-label={`${pillarDetail.label} concept scores`} className="mx-auto w-full min-w-0 max-w-[29rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6">
+            <div className="border-b border-[var(--border)] pb-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="h-7 w-7 shrink-0" style={{ color: getPillarPalette(pillarDetail.pillar_key).accent }}><PillarIcon pillarKey={pillarDetail.pillar_key} className="h-full w-full" /></span>
-                    <h2 ref={guidanceHeadingRef} tabIndex={-1} className="text-[1.8rem] font-semibold leading-tight focus:outline-none">{pillarDetail.label}</h2>
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full" style={{ color: getPillarPalette(pillarDetail.pillar_key).accent, backgroundColor: getPillarPalette(pillarDetail.pillar_key).bg }}><PillarIcon pillarKey={pillarDetail.pillar_key} className="h-6 w-6" /></span>
+                    <h2 ref={guidanceHeadingRef} tabIndex={-1} className="min-w-0 break-words text-xl font-semibold leading-tight text-[var(--text-primary)] focus:outline-none sm:text-[1.8rem]">{pillarDetail.label}</h2>
                   </div>
-                  <p className="mt-2 text-[14px] leading-6">{pillarDetail.completed_days_count} of {pillarDetail.elapsed_days} daily check-ins complete</p>
-                  <p className="mt-1 text-[12px] font-semibold">{progressStatusLabel(pillarDetail.status, pillarDetail.score)}</p>
+                  <p className="mt-2 text-[14px] leading-6 text-[var(--text-secondary)]">{pillarDetail.completed_days_count} of {pillarDetail.elapsed_days} daily check-ins complete</p>
+                  <p className="mt-1 text-[12px] font-semibold text-[var(--text-primary)]">{progressStatusLabel(pillarDetail.status, pillarDetail.score)}</p>
                 </div>
                 <span role="img" aria-label={`${pillarDetail.label}: ${pillarDetail.score == null ? "not scored" : `${progressScoreLabel(pillarDetail.score)} out of 100`}`}><ProgressCircle score={pillarDetail.score} status={pillarDetail.status} /></span>
               </div>
             </div>
-            <section aria-label={`${pillarDetail.label} concept scores`} className="space-y-3">
+            <section aria-label={`${pillarDetail.label} concepts`} className="mt-5 space-y-3">
               <div>
                 <h3 className="text-base font-semibold text-[var(--text-primary)]">Concept scores</h3>
                 <p className="mt-1 text-[13px] leading-5 text-[var(--text-secondary)]">Choose a concept for guidance or your check-ins.</p>
               </div>
-              <div className="space-y-2">
+              <div className="divide-y divide-[var(--border)]">
                 {pillarDetail.concepts.map((concept) => (
                   <button
                     key={concept.concept_key}
@@ -311,29 +311,30 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
                       else conceptButtonRefs.current.delete(key);
                     }}
                     onClick={() => void loadGuidance({ pillar: pillarDetail, concept })}
-                    className="flex min-h-20 w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left text-[var(--text-primary)] transition active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2"
+                    className="flex min-h-20 w-full items-center gap-3 py-4 text-left text-[var(--text-primary)] transition active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2"
                     aria-label={conceptProgressAriaLabel(concept)}
                   >
                     <ProgressCircle score={concept.score} status={concept.status} context />
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[16px] font-semibold leading-snug">{concept.label}</span>
+                      <span className="block break-words text-[16px] font-semibold leading-snug">{concept.label}</span>
                       <span className="mt-1 block text-[11px] leading-4 text-[var(--text-secondary)]">{progressStatusLabel(concept.status, concept.score)}{concept.is_historical ? " · Earlier question" : ""}</span>
+                      <span className="mt-1 block text-[11px] font-semibold sm:hidden">{concept.scored_days_count > 0 ? "Get guidance" : "View check-ins"}</span>
                     </span>
                     <span className="flex shrink-0 items-center gap-1 text-[11px] font-semibold">
-                      <span className="max-w-[4rem] leading-tight sm:max-w-none">{concept.scored_days_count > 0 ? "Get guidance" : "View check-ins"}</span>
+                      <span className="hidden leading-tight sm:block">{concept.scored_days_count > 0 ? "Get guidance" : "View check-ins"}</span>
                       <ForwardChevron />
                     </span>
                   </button>
                 ))}
-                {!pillarDetail.concepts.length ? <p className="rounded-2xl bg-[var(--surface-muted)] p-4 text-sm text-[var(--text-secondary)]">No concepts are available for this pillar yet.</p> : null}
+                {!pillarDetail.concepts.length ? <p className="py-4 text-sm text-[var(--text-secondary)]">No concepts are available for this pillar yet.</p> : null}
               </div>
             </section>
-            <details className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+            <details className="mt-5 border-t border-[var(--border)] pt-5">
               <summary className="cursor-pointer text-sm font-semibold text-[var(--text-primary)]">How this score is made</summary>
               <div className="mt-3"><PillarScoreBreakdown pillar={pillarDetail} /></div>
             </details>
-            {progress?.rag_explanation ? <p className="px-1 text-xs leading-6 text-[var(--text-secondary)]">{progress.rag_explanation}</p> : null}
-          </div>
+            {progress?.rag_explanation ? <p className="mt-4 text-xs leading-6 text-[var(--text-secondary)]">{progress.rag_explanation}</p> : null}
+          </article>
         ) : (
           <div className="flex h-full min-h-0 flex-col gap-2">
             {progress ? <p className="shrink-0 text-[11px] leading-5 text-[var(--text-secondary)]">{progressWeekLabel(progress.week.start, progress.week.through)} · Week to date · Choose a pillar</p> : null}

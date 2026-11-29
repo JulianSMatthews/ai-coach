@@ -123,9 +123,12 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
   return {
     calls, focused, flush, text: () => text(tree),
     rows: () => all(tree, node => node.type === 'article').map(node => ({
-      label: node.props['aria-label'], style: node.props.style,
+      label: node.props['aria-label'], style: node.props.style, className: node.props.className, text: text(node).replace(/\s+/g, ' ').trim(),
       grids: all(node, child => child.props?.style?.gridTemplateColumns).map(child => child.props.style.gridTemplateColumns),
       buttons: all(node, child => child.type === 'button').map(child => child.props['aria-label']),
+      buttonClasses: all(node, child => child.type === 'button').map(child => child.props.className || ''),
+      summaries: all(node, child => child.type === 'summary').map(child => text(child).trim()),
+      scoreLabels: all(node, child => child.props?.role === 'img').map(child => child.props['aria-label']),
       icons: all(node, child => child.type === 'svg').map(child => child.props['aria-hidden']),
     })),
     scoreBreakdownOpen: () => all(tree, node => node.type === 'details' && text(node).includes('How this score is made')).map(node => Boolean(node.props.open)),
@@ -158,7 +161,8 @@ test('cue-card entry opens the requested pillar and Back returns to the overview
   const h = harness(undefined, sample(), { initialPillarKey: ' Purpose ' });
   t.after(() => h.unmount()); await h.flush();
   assert.equal(h.calls.length, 1);
-  assert.equal(h.rows().length, 0);
+  assert.equal(h.rows().length, 1);
+  assert.equal(h.rows()[0].label, 'Purpose concept scores');
   assert.ok(h.buttons().includes('Contribution: Needs attention, 0 out of 100. Get guidance'));
   assert.ok(!h.buttons().some(label => label.startsWith('Adaptability:')));
   await h.click('Back to pillars');
@@ -314,12 +318,31 @@ test('overview shows only pillars and each pillar exposes every optional and his
   assert.equal(h.calls.length, 1);
 });
 
-test('tapping a pillar opens its score explanation without requesting AI', async t => {
-  const h = harness(); t.after(() => h.unmount()); await h.flush();
+test('tapping a pillar puts its total, concepts and score explanation in one cue card without requesting AI', async t => {
+  const data = sample();
+  data.rag_explanation = 'Green: on track. Amber: building consistency. Red: needs attention.';
+  const h = harness(undefined, data); t.after(() => h.unmount()); await h.flush();
   await h.click('Purpose:');
-  assert.match(h.text(), /How this score is made/);
-  assert.match(h.text(), /Pillar total/);
-  assert.match(h.text(), /An average of recorded answers/);
+  assert.equal(h.rows().length, 1);
+  const card = h.rows()[0];
+  assert.equal(card.label, 'Purpose concept scores');
+  assert.match(card.className, /max-w-\[29rem\]/);
+  assert.match(card.className, /rounded-\[30px\]/);
+  assert.ok(card.className.split(' ').includes('border'));
+  assert.match(card.text, /Purpose/);
+  assert.match(card.text, /1 of 3 daily check-ins complete/);
+  assert.match(card.text, /Building/);
+  assert.deepEqual(card.scoreLabels, ['Purpose: 50 out of 100']);
+  assert.match(card.text, /Concept scores/);
+  assert.deepEqual(card.buttons, [
+    'Values: On track, 100 out of 100. Get guidance',
+    'Contribution: Needs attention, 0 out of 100. Get guidance',
+  ]);
+  assert.ok(card.buttonClasses.every(className => !className.split(' ').includes('border') && !/\brounded-/.test(className)));
+  assert.deepEqual(card.summaries, ['How this score is made']);
+  assert.match(card.text, /Pillar total/);
+  assert.match(card.text, /An average of recorded answers/);
+  assert.ok(card.text.includes(data.rag_explanation));
   assert.deepEqual(h.scoreBreakdownOpen(), [false]);
   assert.ok(h.buttons().includes('Values: On track, 100 out of 100. Get guidance'));
   assert.equal(h.calls.length, 1);
