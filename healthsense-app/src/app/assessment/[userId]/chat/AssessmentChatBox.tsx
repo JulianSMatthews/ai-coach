@@ -179,9 +179,9 @@ const HOME_SURFACE_COPY: Record<
     description: "Browse lesson cue cards.",
   },
   "coach-insight": {
-    eyebrow: "Insight",
-    title: "Your insights",
-    description: "Review every concept and focus on what needs attention.",
+    eyebrow: "",
+    title: "",
+    description: "",
   },
   ask: {
     eyebrow: "Coach",
@@ -2176,6 +2176,7 @@ export default function AssessmentChatBox({
       : "h-full";
   const contentControlsOwnScroll =
     homeSurface === "streak" ||
+    homeSurface === "coach-insight" ||
     (homeSurface === "insight" && Boolean(activeEducationLesson || educationProgrammeOpen || educationExplorerOpen));
   const homeOutlineButtonStyle = { backgroundColor: "#ffffff", color: "#5d5348", borderColor: "#d9cdbb" };
   const homePlainButtonStyle = { backgroundColor: "#ffffff", color: "#000000", borderColor: "#e7e1d6" };
@@ -3740,7 +3741,7 @@ export default function AssessmentChatBox({
       <div ref={homePanelShellRef} className={`hs-home-panel-shell flex ${homePanelHeightClass} min-h-0 flex-col`}>
         {homeSurface === "blank" ? null : (
           <>
-            {homeSurface === "insight" || homeSurface === "streak" ? null : (
+            {homeSurface === "insight" || homeSurface === "streak" || homeSurface === "coach-insight" ? null : (
               <div className="shrink-0 px-4 py-4 sm:px-5">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#6b6257]">
                   {homeSurfaceEyebrow}

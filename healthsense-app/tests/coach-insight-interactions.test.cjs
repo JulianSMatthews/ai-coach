@@ -39,8 +39,8 @@ function ai(body, extra = {}) {
 }
 
 function componentHarness(componentPath, request, initialProps = {}) {
-  const instances = new Map(), modules = new Map(), calls = [], renders = [], frames = [];
-  let active, effects = [], dirty = true, tree, unmounted = false, updatesAfterUnmount = 0;
+  const instances = new Map(), modules = new Map(), hosts = new Map(), calls = [], renders = [], frames = [];
+  let active, effects = [], dirty = true, tree, unmounted = false, updatesAfterUnmount = 0, reducedMotion = false, seenHosts;
   let props = { userId: '42', onBack() {}, onEditGoals() {}, ...initialProps };
   const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
   const react = {
@@ -84,6 +84,7 @@ function componentHarness(componentPath, request, initialProps = {}) {
     vm.runInNewContext(compile(filename), {
       exports, AbortController, URLSearchParams, Date, Error, fetch: fetcher,
       requestAnimationFrame: fn => frames.push(fn),
+      window: { matchMedia: () => ({ matches: reducedMotion }) },
       require(name) {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
@@ -117,8 +118,20 @@ function componentHarness(componentPath, request, initialProps = {}) {
       return expand(result, `${key}/render`, seen);
     }
     const element = { ...node, props: { ...node.props, children: expand(node.props.children, `${id}/children`, seen) } };
+    const host = hosts.get(id) || {
+      scrollLeft: 0, clientWidth: 320, scrollCalls: [], focus() {},
+      scrollTo(options) { this.scrollLeft = options.left; this.scrollCalls.push(options); },
+    };
+    hosts.set(id, host);
+    seenHosts.add(id);
+    host.element = element;
+    element.host = host;
+    host.children = [element.props.children].flat(Infinity).filter(child => child?.host).map((child, index) => {
+      child.host.offsetLeft = index * (host.clientWidth + 16);
+      return child.host;
+    });
+    host.children.item = index => host.children[index] || null;
     if (element.props.ref) {
-      const host = { focus() {} };
       if (typeof element.props.ref === 'function') element.props.ref(host);
       else element.props.ref.current = host;
     }
@@ -129,8 +142,10 @@ function componentHarness(componentPath, request, initialProps = {}) {
       if (dirty && !unmounted) {
         dirty = false;
         const seen = new Set();
+        seenHosts = new Set();
         tree = expand({ type: Component, props }, 'root', seen);
         for (const [key, instance] of instances) if (!seen.has(key)) { cleanup(instance); instances.delete(key); }
+        for (const key of hosts.keys()) if (!seenHosts.has(key)) hosts.delete(key);
         renders.push(text(tree).replace(/\s+/g, ' ').trim());
         const pending = effects; effects = []; pending.forEach(fn => fn());
       }
@@ -142,13 +157,47 @@ function componentHarness(componentPath, request, initialProps = {}) {
   };
   return {
     calls, renders, flush, text: () => text(tree).replace(/\s+/g, ' ').trim(), updatesAfterUnmount: () => updatesAfterUnmount,
-    rows: () => all(tree, node => node.type === 'article').map(node => ({ label: node.props['aria-label'], text: text(node) })),
+    rows: () => all(tree, node => node.type === 'article').map(node => ({
+      label: node.props['aria-label'], text: text(node), className: node.props.className,
+      description: node.props['aria-roledescription'],
+    })),
     sections: () => all(tree, node => node.props?.className?.split(' ').includes('guidance-reveal')).map(canonical),
     roles: () => all(tree, node => node.props?.role).map(node => node.props.role),
+    buttons: () => all(tree, node => node.type === 'button').map(node => ({
+      label: node.props['aria-label'] || text(node).trim(), disabled: Boolean(node.props.disabled), current: node.props['aria-current'],
+    })),
+    carousel: () => {
+      const section = all(tree, node => node.props?.['aria-label'] === 'Concept insights')[0];
+      const scroller = all(tree, node => node.props?.['aria-label'] === 'Concept cards')[0];
+      return {
+        description: section?.props['aria-roledescription'], role: scroller?.props.role,
+        tabIndex: scroller?.props.tabIndex, className: scroller?.props.className,
+        offsets: scroller?.host.children.map(card => card.offsetLeft),
+        scrollLeft: scroller?.host.scrollLeft, scrollCalls: scroller?.host.scrollCalls,
+      };
+    },
+    setReducedMotion(value) { reducedMotion = value; },
+    async scrollConcepts(left) {
+      const node = all(tree, node => node.props?.['aria-label'] === 'Concept cards')[0];
+      assert.ok(node, 'Missing concept cards scroller');
+      node.host.scrollLeft = left;
+      node.props.onScroll({ currentTarget: node.host, target: node.host });
+      await flush();
+    },
+    async keyConcepts(key, { fromChild = false } = {}) {
+      const node = all(tree, node => node.props?.['aria-label'] === 'Concept cards')[0];
+      assert.ok(node, 'Missing concept cards scroller');
+      let prevented = false;
+      node.props.onKeyDown({ key, currentTarget: node.host, target: fromChild ? node.host.children.item(0) : node.host, preventDefault() { prevented = true; } });
+      await flush();
+      return prevented;
+    },
     async click(label, rowLabel) {
       const scope = rowLabel ? all(tree, node => node.type === 'article' && node.props['aria-label'] === rowLabel)[0] : tree;
       const button = all(scope, node => node.type === 'button').find(node => (node.props['aria-label'] || text(node).trim()).startsWith(label));
-      assert.ok(button, `Missing button ${label}`); button.props.onClick(); await flush();
+      assert.ok(button, `Missing button ${label}`);
+      if (!button.props.disabled) button.props.onClick();
+      await flush();
     },
     async update(next) { props = { ...props, ...next }; dirty = true; await flush(); },
     unmount() { if (unmounted) return; unmounted = true; instances.forEach(cleanup); },
@@ -176,9 +225,8 @@ test('Insight completes and validates selection before requesting the same AI co
   assert.equal(reviewCalls(h)[0].url, '/api/coach-insight?userId=42');
   assert.deepEqual(coachingCalls(h).map(call => ({ url: call.url, cache: call.options.cache, body: JSON.parse(call.options.body) })),
     [1, 2, 3].map(i => ({ url: '/api/pillar-progress/coaching', cache: 'no-store', body: { userId: '42', pillarKey: 'purpose', conceptKey: `concept_${i}` } })));
-  assert.match(h.text(), /Week to date · 16–18 Nov/);
   assert.match(h.text(), /AI step for concept_1/);
-  assert.doesNotMatch(h.text(), /PRIVATE TARGET|Score to date|Your target|HIDDEN INSIGHT/);
+  assert.doesNotMatch(h.text(), /Your insights|Where to focus|Week to date|lowest-scoring concepts|PRIVATE TARGET|Score to date|Your target|HIDDEN INSIGHT/);
 });
 
 test('rank globally before generation, select only six, allow repeated pillars, zero scores and stable ties', async t => {
@@ -191,11 +239,84 @@ test('rank globally before generation, select only six, allow repeated pillars, 
   assert.deepEqual(h.rows().map(row => row.label), expected.map(i => `Concept ${i}: off track`));
   assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), expected.map(i => `concept_${i}`));
   assert.equal(coachingCalls(h).length, 6);
-  assert.match(h.text(), /6 lowest-scoring concepts/);
-  assert.doesNotMatch(h.text(), /OLD BANK ADVICE|FIXED QUESTION|one concept per pillar|AI step for concept_[18]/);
+  assert.doesNotMatch(h.text(), /Where to focus|lowest-scoring concepts|OLD BANK ADVICE|FIXED QUESTION|one concept per pillar|AI step for concept_[18]/);
 });
 
-test('Insight and manual Get guidance render identical AI text, cards, icons and animation without frontend word caps', async t => {
+test('concept carousel responds to native scrolling, navigation and keyboard without requesting more guidance', async t => {
+  const h = harness(async () => sample({ offTrackCount: 3 }));
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.carousel().description, 'carousel');
+  assert.equal(h.carousel().role, 'group');
+  assert.equal(h.carousel().tabIndex, 0);
+  assert.match(h.carousel().className, /snap-x snap-mandatory/);
+  const offsets = h.carousel().offsets;
+  assert.deepEqual(offsets, [0, 336, 672]);
+  const current = () => h.buttons().filter(button => button.current === 'true').map(button => button.label);
+  const button = label => h.buttons().find(button => button.label === label);
+  assert.deepEqual(current(), ['Show Concept 1']);
+  assert.equal(button('Previous concept').disabled, true);
+  assert.equal(button('Next concept').disabled, false);
+  h.rows().forEach((row, index) => {
+    assert.equal(row.description, 'slide');
+    assert.match(row.className, /shrink-0 snap-center/);
+    assert.match(row.className, /rounded.*\bborder\b/);
+    assert.ok(row.text.includes(`Concept ${index + 1}`));
+    assert.ok(row.text.includes(`AI step for concept_${index + 1}.`));
+  });
+
+  // A touch swipe is reported through native scroll position, including between snaps.
+  await h.scrollConcepts(offsets[1] - 40);
+  assert.deepEqual(current(), ['Show Concept 2']);
+  await h.click('Next concept');
+  assert.deepEqual(current(), ['Show Concept 3']);
+  assert.equal(h.carousel().scrollLeft, offsets[2]);
+  assert.equal(h.carousel().scrollCalls.at(-1).behavior, 'smooth');
+  assert.equal(button('Next concept').disabled, true);
+  const atEnd = h.carousel().scrollCalls.length;
+  await h.click('Next concept');
+  assert.equal(h.carousel().scrollCalls.length, atEnd);
+  await h.click('Previous concept');
+  assert.deepEqual(current(), ['Show Concept 2']);
+  await h.click('Show Concept 1');
+  assert.deepEqual(current(), ['Show Concept 1']);
+
+  assert.equal(await h.keyConcepts('ArrowLeft'), true);
+  assert.equal(h.carousel().scrollLeft, offsets[0]);
+  assert.equal(await h.keyConcepts('End'), true);
+  assert.deepEqual(current(), ['Show Concept 3']);
+  assert.equal(await h.keyConcepts('ArrowRight'), true);
+  assert.equal(h.carousel().scrollLeft, offsets[2]);
+  assert.equal(await h.keyConcepts('Home'), true);
+  h.setReducedMotion(true);
+  assert.equal(await h.keyConcepts('ArrowRight'), true);
+  assert.deepEqual(current(), ['Show Concept 2']);
+  assert.equal(h.carousel().scrollCalls.at(-1).behavior, 'auto');
+  const beforeChildKey = h.carousel().scrollCalls.length;
+  assert.equal(await h.keyConcepts('ArrowRight', { fromChild: true }), false);
+  assert.equal(await h.keyConcepts('Enter'), false);
+  assert.equal(h.carousel().scrollCalls.length, beforeChildKey);
+  assert.deepEqual(current(), ['Show Concept 2']);
+  await h.scrollConcepts(0);
+  assert.deepEqual(current(), ['Show Concept 1']);
+  assert.equal(button('Previous concept').disabled, true);
+  assert.equal(reviewCalls(h).length, 1);
+  assert.equal(coachingCalls(h).length, 3);
+});
+
+test('one concept needs no carousel navigation and keyboard movement stays on its card', async t => {
+  const h = harness(async () => sample({ offTrackCount: 1 }));
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.rows().length, 1);
+  assert.equal(h.carousel().description, 'carousel');
+  assert.equal(h.buttons().length, 0);
+  for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+    assert.equal(await h.keyConcepts(key), true);
+    assert.equal(h.carousel().scrollLeft, 0);
+  }
+  assert.equal(coachingCalls(h).length, 1);
+});
+
+test('Insight embeds the same AI action, icon and animation inside each concept card without a second frame', async t => {
   const long = { cached: true, action: 'AI action\n' + 'Long step continues '.repeat(35), reflection: 'Consider this\n' + 'A thoughtful question '.repeat(10) + '?' };
   const selected = sample({ offTrackCount: 1 });
   const h = harness(async () => selected, async body => ai(body, long));
@@ -212,7 +333,12 @@ test('Insight and manual Get guidance render identical AI text, cards, icons and
   t.after(() => { h.unmount(); manual.unmount(); });
   await h.flush(); await manual.flush(); await manual.click('Concept 1:');
   assert.equal(h.sections().length, 1);
-  assert.deepEqual(h.sections(), manual.sections());
+  assert.deepEqual(h.sections()[0].children, manual.sections()[0].children);
+  assert.match(h.sections()[0].className, /guidance-reveal/);
+  assert.doesNotMatch(h.sections()[0].className, /\bborder\b|rounded/);
+  assert.match(manual.sections()[0].className, /\bborder\b/);
+  assert.match(h.rows()[0].className, /\bborder\b/);
+  assert.match(h.rows()[0].text, /Purpose\s+Concept 1\s+One small step/);
   assert.ok(h.rows()[0].text.includes(long.action));
   assert.ok(!h.rows()[0].text.includes(long.reflection));
   assert.match(h.text(), /One small step/);
@@ -250,7 +376,7 @@ test('non-AI, blank, mismatched and stale guidance never turn into library advic
     data.available_concepts[0].guidance = 'OLD LIBRARY BODY';
     const h = harness(async () => data, async body => ai(body, override));
     t.after(() => h.unmount()); await h.flush();
-    assert.deepEqual(h.roles(), ['alert']);
+    assert.deepEqual(h.roles(), ['group', 'region', 'alert']);
     assert.equal(h.sections().length, 0);
     assert.match(h.text(), /refresh your progress/);
     assert.doesNotMatch(h.text(), /OLD LIBRARY BODY|AI step|What would help you work towards/);
@@ -271,7 +397,7 @@ test('refresh after a stale week gets a new selection before requesting guidance
   await h.click('Refresh insights');
   assert.equal(reviewCalls(h).length, 2);
   assert.equal(coachingCalls(h).length, 2);
-  assert.match(h.text(), /Week to date · 16–19 Nov/);
+  assert.doesNotMatch(h.text(), /Week to date|Where to focus/);
   assert.match(h.text(), /AI step for concept_1/);
 });
 
@@ -366,15 +492,16 @@ test('late selection responses after member changes or unmount cannot start AI g
   assert.equal(h.updatesAfterUnmount(), 0);
 });
 
-test('weekly labels retain first-day and cross-month periods without generation dates', async t => {
-  for (const [start, through, expected] of [
-    ['2026-11-16', '2026-11-16', '16 Nov'], ['2026-10-26', '2026-11-01', '26 Oct–1 Nov'],
+test('first-day and cross-month review periods still validate guidance without visible summary dates', async t => {
+  for (const [start, through] of [
+    ['2026-11-16', '2026-11-16'], ['2026-10-26', '2026-11-01'],
   ]) {
-    const data = sample({ offTrackCount: 0 });
+    const data = sample({ offTrackCount: 1 });
     data.review.week_start_date = start; data.review.through_date = through; data.insight_date = '2026-11-25';
-    const h = harness(async () => data); t.after(() => h.unmount()); await h.flush();
-    assert.ok(h.text().includes(`Week to date · ${expected}`));
-    assert.doesNotMatch(h.text(), /25 Nov/);
-    assert.equal(coachingCalls(h).length, 0);
+    const h = harness(async () => data, async body => ai(body, { week_start: start, through }));
+    t.after(() => h.unmount()); await h.flush();
+    assert.match(h.text(), /AI step for concept_1/);
+    assert.doesNotMatch(h.text(), /Week to date|Where to focus|25 Nov|16 Nov|26 Oct/);
+    assert.equal(coachingCalls(h).length, 1);
   }
 });
