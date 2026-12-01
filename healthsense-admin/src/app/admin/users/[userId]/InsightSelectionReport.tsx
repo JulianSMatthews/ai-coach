@@ -49,7 +49,7 @@ export default function InsightSelectionReport({ userId, report, error }: {
             </ol>
           ) : <p className="mt-2 text-sm text-[#6b6257]">No eligible concepts currently need a new suggestion. See the full review below for working-on, on-track and unscored concepts.</p>}
           <h3 className="mt-6 font-semibold">Full concept review</h3>
-          <p className="mt-1 text-sm text-[#6b6257]">Rank compares all recorded scores. Suggestion rank excludes on-track concepts and those marked Working on. Missing scores are not zero.</p>
+          <p className="mt-1 text-sm text-[#6b6257]">Rank compares all recorded scores. Suggestion rank excludes concepts whose recorded check-ins met their targets, scores of 80 or more, and those marked Working on. Missing answers are not failures.</p>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[850px] text-left text-sm">
               <caption className="sr-only">All concepts considered for this member’s current-week Insight selection</caption>
@@ -77,7 +77,25 @@ export default function InsightSelectionReport({ userId, report, error }: {
                     <td className="py-3 pr-3 tabular-nums">{concept.scored_days_count} of {concept.elapsed_days}</td>
                     <td className="py-3 pr-3 whitespace-nowrap">{dateLabel(concept.evidence_end_date)}</td>
                     <td className="py-3 pr-3 tabular-nums">{concept.suggestion_rank ?? "—"}</td>
-                    <td className="py-3 font-medium">{concept.selection_reason}</td>
+                    <td className="py-3">
+                      <p className="font-medium">{concept.selection_reason}</p>
+                      {concept.days?.some((day) => day.recorded_value != null || day.value_label != null) ? (
+                        <details className="mt-2 text-xs font-normal">
+                          <summary className="cursor-pointer underline underline-offset-4">Saved answers</summary>
+                          <ul className="mt-2 min-w-[15rem] space-y-3 text-[#6b6257]">
+                            {concept.days.filter((day) => day.recorded_value != null || day.value_label != null).map((day) => (
+                              <li key={day.date}>
+                                <p className="font-medium text-[#1e1b16]">{dateLabel(day.date)} · {day.recorded_value_label || day.value_label || "Recorded"}</p>
+                                <p>Saved value: {day.recorded_value ?? "—"} · Score: {day.score == null ? "Not scored" : `${day.score}/100`}</p>
+                                <p>Interpreted answer: {day.value_label || "—"} · Check-in: {day.daily_status === "success" ? "Green" : day.daily_status || "Not scored"}</p>
+                                <p>Daily target reached: {day.target_reached == null ? "—" : day.target_reached ? "Yes" : "No"} · Target met: {day.target_met == null ? "—" : day.target_met ? "Yes" : "No"}</p>
+                                <p>Question version: {day.question_set_version || "—"}</p>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
                 {!report.candidates.length ? <tr><td colSpan={7} className="py-4 text-[#6b6257]">No concepts are available for the current week.</td></tr> : null}

@@ -74,6 +74,32 @@ class InsightSelectionReportTests(unittest.TestCase):
         self.assertEqual(insight.get_insight_selection_report(1)["cache"]["status"], "stale")
         self.assertEqual(len(cached["result"]["available_concepts"]), 5)
 
+    def test_report_explains_achieved_low_scores_and_preserves_recorded_answer_evidence(self):
+        day = {"date": "2026-11-16", "label": "Mon", "value_label": "Mostly", "recorded_value_label": "Yes",
+               "recorded_value": 2, "score": 67, "target_met": True, "target_reached": True,
+               "daily_status": "success", "daily_positive": True, "question_set_version": "1"}
+        payload = {"week": {"start": "2026-11-16", "through": "2026-11-18"}, "pillars": [{
+            "pillar_key": "reflection", "label": "Reflection", "score": 67,
+            "concepts": [{"concept_key": "mindfulness_presence", "label": "Presence", "score": 67,
+                          "checkin_on_track": True, "scored_days_count": 1, "answered_days_count": 1,
+                          "elapsed_days": 3, "days": [day, {"date": "2026-11-17", "value_label": None, "score": None}]}],
+        }]}
+        with patch.object(insight, "get_pillar_progress", return_value=payload):
+            report = insight.get_insight_selection_report(1)
+        self.assertEqual(report["selected_concepts"], [])
+        row = report["candidates"][0]
+        self.assertEqual(row["score"], 67)
+        self.assertTrue(row["checkin_on_track"])
+        self.assertEqual(row["on_track_basis"], "check_ins")
+        self.assertEqual(row["selection_reason"], "Recorded check-ins on track")
+        self.assertFalse(row["eligible_for_suggestion"])
+        self.assertIsNone(row["suggestion_rank"])
+        self.assertEqual(row["days"][0]["recorded_value_label"], "Yes")
+        self.assertEqual(row["days"][0]["value_label"], "Mostly")
+        self.assertEqual(row["days"][0]["recorded_value"], 2)
+        self.assertEqual(row["days"][0]["question_set_version"], "1")
+        self.assertIsNone(row["days"][1]["score"])
+
 
 class AdminInsightSelectionRouteTests(unittest.TestCase):
     def setUp(self):

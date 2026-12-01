@@ -53,16 +53,102 @@ class WeeklyInsightEntriesTests(unittest.TestCase):
             result.setdefault(row.score_date, {})[row.concept_key] = row
         return result
 
-    def save(self, concept, day, value, *, user_id=1, pillar="reflection", version=2):
+    def save(self, concept, day, value, *, user_id=1, pillar="reflection", version=2, value_label=None):
         meta = {"question_set_version": version}
         if version == 3:
             meta["answer_text"] = "Private written contribution"
         with self.sessions() as session:
             session.add(DailyPillarTrackerEntry(
                 user_id=user_id, pillar_key=pillar, concept_key=concept,
-                score_date=day, value_num=value, meta=meta,
+                score_date=day, value_num=value, value_label=value_label, meta=meta,
             ))
             session.commit()
+
+    def test_monday_achieved_reflection_answers_are_not_support_needs_when_tuesday_is_missing(self):
+        self.today = date(2026, 11, 17)
+        monday = tracker.start_of_week(self.today)
+        for key in ("emotional_awareness", "mindfulness_presence"):
+            self.save(key, monday, 2)
+        weekly = progress.get_pillar_progress(1)
+        for concept in weekly["pillars"][0]["concepts"][:2]:
+            self.assertEqual(concept["score"], 67)
+            self.assertTrue(concept["checkin_on_track"])
+            self.assertEqual(concept["scored_days_count"], 1)
+            self.assertEqual(concept["elapsed_days"], 2)
+            self.assertEqual(concept["days"][0]["daily_status"], "success")
+            self.assertTrue(concept["days"][0]["target_reached"])
+            self.assertIsNone(concept["days"][1]["score"])
+        result = insight.get_coach_insight(1)
+        self.assertEqual(result["review"]["on_track_count"], 2)
+        self.assertEqual(result["review"]["off_track_count"], 0)
+        self.assertEqual(result["available_concepts"], [])
+
+    def test_each_reflection_likert_option_keeps_its_score_but_achieved_options_need_no_support(self):
+        monday = tracker.start_of_week(self.today)
+        for key in ("emotional_awareness", "mindfulness_presence"):
+            for value, expected_score, achieved in ((0, 0, False), (1, 33, False), (2, 67, True), (3, 100, True)):
+                with self.subTest(concept=key, option=value):
+                    with self.sessions() as session:
+                        session.query(DailyPillarTrackerEntry).delete()
+                        session.commit()
+                    self.save(key, monday, value)
+                    weekly = progress.get_pillar_progress(1)
+                    concept = next(row for row in weekly["pillars"][0]["concepts"] if row["concept_key"] == key)
+                    self.assertEqual(concept["score"], expected_score)
+                    self.assertEqual(concept["checkin_on_track"], achieved)
+                    selected = insight.get_coach_insight(1)["available_concepts"]
+                    self.assertEqual([row["concept_key"] for row in selected], [] if achieved else [key])
+
+    def test_legacy_monday_yes_keeps_original_evidence_and_is_on_track(self):
+        monday = tracker.start_of_week(self.today)
+        for key in ("emotional_awareness", "mindfulness_presence"):
+            self.save(key, monday, 3, version=1, value_label="Yes")
+        weekly = progress.get_pillar_progress(1)
+        for concept in weekly["pillars"][0]["concepts"]:
+            if concept["concept_key"] not in {"emotional_awareness", "mindfulness_presence"}:
+                continue
+            self.assertEqual(concept["score"], 100)
+            self.assertTrue(concept["checkin_on_track"])
+            day = concept["days"][0]
+            self.assertEqual(day["recorded_value"], 3)
+            self.assertEqual(day["recorded_value_label"], "Yes")
+            self.assertEqual(day["question_set_version"], "1")
+        self.assertEqual(insight.get_coach_insight(1)["available_concepts"], [])
+
+    def test_earlier_miss_then_achieved_answer_still_remains_a_support_candidate(self):
+        monday = tracker.start_of_week(self.today)
+        self.save("mindfulness_presence", monday, 0)
+        self.save("mindfulness_presence", monday + timedelta(days=1), 2)
+        concept = next(row for row in progress.get_pillar_progress(1)["pillars"][0]["concepts"] if row["concept_key"] == "mindfulness_presence")
+        self.assertEqual(concept["score"], 34)
+        self.assertFalse(concept["checkin_on_track"])
+        self.assertEqual(insight.get_coach_insight(1)["available_concepts"][0]["concept_key"], "mindfulness_presence")
+
+    def test_not_applicable_and_missing_days_do_not_erase_achieved_recorded_answers(self):
+        self.active = ["resilience"]
+        monday = tracker.start_of_week(self.today)
+        self.save("emotional_regulation", monday, 1, pillar="resilience")
+        self.save("emotional_regulation", monday + timedelta(days=1), 1, pillar="resilience")
+        self.save("adaptability", monday, 2 / 3, pillar="resilience")
+        self.save("adaptability", monday + timedelta(days=1), -1, pillar="resilience")
+        concept = next(row for row in progress.get_pillar_progress(1)["pillars"][0]["concepts"] if row["concept_key"] == "adaptability")
+        self.assertEqual(concept["score"], 67)
+        self.assertTrue(concept["checkin_on_track"])
+        self.assertEqual(concept["not_applicable_days_count"], 1)
+        self.assertEqual(concept["scored_days_count"], 1)
+        self.assertEqual(insight.get_coach_insight(1)["available_concepts"], [])
+
+    def test_daily_target_achievement_takes_precedence_over_generic_success_threshold(self):
+        self.target_override["emotional_awareness"] = {"target_period": "day", "target_value": 3}
+        self.save("emotional_awareness", tracker.start_of_week(self.today), 2)
+        concept = next(row for row in progress.get_pillar_progress(1)["pillars"][0]["concepts"] if row["concept_key"] == "emotional_awareness")
+        self.assertEqual(concept["score"], 67)
+        self.assertFalse(concept["checkin_on_track"])
+        day = concept["days"][0]
+        self.assertTrue(day["target_reached"])
+        self.assertFalse(day["target_met"])
+        self.assertEqual(day["daily_status"], "warning")
+        self.assertEqual(insight.get_coach_insight(1)["available_concepts"][0]["concept_key"], "emotional_awareness")
 
     def test_latest_success_still_needs_help_when_week_to_date_score_is_low(self):
         monday = tracker.start_of_week(self.today)

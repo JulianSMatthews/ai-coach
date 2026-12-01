@@ -17,7 +17,7 @@ from .pillar_config import pillar_label
 _PILLAR_ORDER = ("reflection", "purpose", "resilience", "recovery", "nutrition", "training")
 _INTRO_SOURCE_TYPES = ("app_intro", "assessment_intro")
 _INSIGHT_CACHE_KEY = "coach_home_insight_cache"
-_INSIGHT_REVIEW_VERSION = 9
+_INSIGHT_REVIEW_VERSION = 10
 _INSIGHT_FOCUS_LIMIT = 6
 _WORKING_ON_PREF_PREFIX = "insight_working_on:"
 
@@ -62,11 +62,14 @@ def _concept_candidate(
     *,
     anchor: date,
 ) -> dict[str, Any]:
-    """Use the same concept score and thresholds as the week-to-date view."""
+    """Rank tracker scores while respecting achieved recorded check-ins."""
     score = _safe_int(concept_row.get("score"))
+    checkin_on_track = concept_row.get("checkin_on_track")
+    if not isinstance(checkin_on_track, bool):
+        checkin_on_track = None
     not_applicable = score is None and int(concept_row.get("not_applicable_days_count") or 0) > 0
     status = (
-        "on_track" if score is not None and score >= 80 else
+        "on_track" if score is not None and (score >= 80 or checkin_on_track is True) else
         "off_track" if score is not None else
         "not_applicable" if not_applicable else "unlogged"
     )
@@ -84,12 +87,15 @@ def _concept_candidate(
         "concept_label": str(concept_row.get("label") or "").strip(),
         "is_historical": bool(concept_row.get("is_historical")),
         "current_score": score,
+        "checkin_on_track": checkin_on_track,
+        "on_track_basis": "check_ins" if score is not None and checkin_on_track is True else "score" if score is not None and score >= 80 else "unknown",
         "not_applicable": not_applicable,
         "has_record": bool(evidence_dates),
         "status": status,
         "signal": "needs_support" if status == "off_track" else status,
         "anchor_date": anchor.isoformat(),
         "evidence_dates": evidence_dates,
+        "evidence_days": [dict(day) for day in concept_row.get("days") or [] if isinstance(day, dict)],
         "evidence_end_date": max(evidence_dates) if evidence_dates else None,
         "answered_days_count": int(concept_row.get("answered_days_count") or 0),
         "scored_days_count": int(concept_row.get("scored_days_count") or 0),
@@ -366,6 +372,8 @@ def _concept_payload(item: dict[str, Any], *, selected: bool = False) -> dict[st
         "signal": item.get("signal"),
         "anchor_date": item.get("anchor_date"),
         "score": item.get("current_score"),
+        "checkin_on_track": item.get("checkin_on_track"),
+        "on_track_basis": item.get("on_track_basis", "unknown"),
         "target_label": item.get("target_label"),
         "answered_days_count": item.get("answered_days_count", 0),
         "scored_days_count": item.get("scored_days_count", 0),
@@ -602,11 +610,13 @@ def get_insight_selection_report(user_id: int) -> dict[str, Any]:
             "Working on" if item.get("is_working_on") else
             "Selected" if identity in selected_keys else
             "Outside lowest six" if eligible else
+            "Recorded check-ins on track" if item.get("status") == "on_track" and item.get("current_score") is not None and item["current_score"] < 80 and item.get("checkin_on_track") is True else
             "On track" if item.get("status") == "on_track" else
             "Not applicable" if item.get("status") == "not_applicable" else "Not scored"
         )
         rows.append({**_concept_payload(item, selected=identity in selected_keys),
                      "score_rank": score_ranks.get(identity), "suggestion_rank": suggestion_ranks.get(identity),
+                     "days": item.get("evidence_days") or [],
                      "eligible_for_suggestion": eligible, "selection_reason": reason})
     cached = _get_json_pref(int(user_id), _INSIGHT_CACHE_KEY) or {}
     context_hash, plan_date = _review_cache_signature(candidates, progress)
@@ -621,7 +631,7 @@ def get_insight_selection_report(user_id: int) -> dict[str, Any]:
         "user_id": int(user_id),
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "week": {"start": selection["review"]["week_start_date"], "through": selection["review"]["through_date"]},
-        "selection_rule": "The six lowest scored concepts below 80 across selected pillars, excluding concepts marked Working on. Scored earlier questions are included; missing and not-applicable answers are excluded.",
+        "selection_rule": "The six lowest scored concepts below 80 across selected pillars, excluding concepts marked Working on and those whose recorded scored check-ins are all on track. Scored earlier questions are included; missing and not-applicable answers are excluded.",
         "review": selection["review"],
         "selected_concepts": selection["available_concepts"],
         "working_on_concepts": selection["working_on_concepts"],

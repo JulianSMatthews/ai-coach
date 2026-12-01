@@ -414,6 +414,11 @@ export type PillarProgressDay = {
   score: number | null;
   not_applicable: boolean;
   status: PillarProgressStatus;
+  recorded_value?: number | null;
+  recorded_value_label?: string | null;
+  target_met?: boolean | null;
+  target_reached?: boolean | null;
+  daily_status?: string | null;
 };
 
 export type PillarProgressConcept = {
@@ -423,6 +428,7 @@ export type PillarProgressConcept = {
   is_historical: boolean;
   score: number | null;
   status: PillarProgressStatus;
+  checkin_on_track?: boolean | null;
   answered_days_count: number;
   scored_days_count: number;
   not_applicable_days_count: number;
@@ -599,6 +605,8 @@ export type CoachInsightConcept = {
   is_selected?: boolean;
   is_working_on?: boolean;
   is_historical?: boolean;
+  checkin_on_track?: boolean | null;
+  on_track_basis?: "check_ins" | "score" | "unknown";
   status: "off_track" | "on_track" | "unlogged" | "not_applicable";
   signal?: string | null;
   anchor_date?: string | null;

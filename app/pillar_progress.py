@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -39,6 +40,25 @@ def _status(score: int | float | None) -> str:
 
 def _mean(values: list[int | float]) -> int | None:
     return int(round(sum(values) / len(values))) if values else None
+
+
+def _recorded_checkins_on_track(days: list[dict[str, Any]], target_period: str | None) -> bool | None:
+    """Match the check-in's green-day signal, considering scored answers only."""
+    achievements = []
+    for day in days:
+        if day.get("score") is None or day.get("not_applicable"):
+            continue
+        achieved = day.get("target_met") if target_period == "day" else day.get("target_reached")
+        daily_status = day.get("daily_status")
+        if achieved is True:
+            achievements.append(True)
+        elif daily_status in {"success", "warning", "danger"}:
+            achievements.append(daily_status == "success")
+        elif isinstance(day.get("daily_positive"), bool):
+            achievements.append(day["daily_positive"])
+        else:
+            achievements.append(achieved if isinstance(achieved, bool) else None)
+    return all(achievements) if achievements and all(isinstance(value, bool) for value in achievements) else None
 
 
 def get_pillar_progress(user_id: int, *, anchor: date | None = None, _coaching_context: bool = False) -> dict[str, Any]:
@@ -99,12 +119,21 @@ def get_pillar_progress(user_id: int, *, anchor: date | None = None, _coaching_c
                 row = evidence.get("row")
                 meta = getattr(row, "meta", None)
                 version = str(meta.get("question_set_version", 1)) if isinstance(meta, dict) else "1"
+                recorded_value = tracker._safe_float(getattr(row, "value_num", None))
+                if recorded_value is not None and not math.isfinite(recorded_value):
+                    recorded_value = None
                 days.append({
                     "date": day.isoformat(), "label": day.strftime("%a"),
                     "value_label": evidence.get("value_label"),
+                    "recorded_value": recorded_value,
+                    "recorded_value_label": getattr(row, "value_label", None),
                     "score": evidence.get("score"),
                     "not_applicable": bool(evidence.get("not_applicable")),
                     "status": _status(evidence.get("score")),
+                    "target_met": evidence.get("target_met"),
+                    "target_reached": evidence.get("target_reached"),
+                    "daily_status": evidence.get("daily_status"),
+                    "daily_positive": evidence.get("daily_positive"),
                     "question": day_definition.helper if evidence.get("value_label") is not None else None,
                     "question_set_version": version if row is not None and version in {"1", "2", "3"} else None,
                 })
@@ -114,6 +143,7 @@ def get_pillar_progress(user_id: int, *, anchor: date | None = None, _coaching_c
                 "concept_key": key, "label": definition.label, "helper": definition.helper,
                 "is_historical": key not in current_keys,
                 "score": score, "status": _status(score),
+                "checkin_on_track": _recorded_checkins_on_track(days, target.target_period),
                 "answered_days_count": len(recorded), "scored_days_count": len(applicable_scores),
                 "not_applicable_days_count": sum(day["not_applicable"] for day in days),
                 "elapsed_days": len(elapsed_days),

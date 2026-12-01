@@ -23,7 +23,8 @@ async function render(section, failActivity = false, activity = "all", education
     getAdminUserInsightSelection: async () => {
       if (failActivity) throw new Error('offline');
       const concept = { pillar_key: 'reflection', pillar_label: 'Reflection', concept_key: 'self_awareness', label: 'Self Awareness', score: 0,
-        is_historical: true, is_working_on: false, scored_days_count: 1, elapsed_days: 3, evidence_end_date: '2026-09-28', score_rank: 1, suggestion_rank: 1, selection_reason: 'Selected' };
+        is_historical: true, is_working_on: false, scored_days_count: 1, elapsed_days: 3, evidence_end_date: '2026-09-28', score_rank: 1, suggestion_rank: 1, selection_reason: 'Selected',
+        days: [{date: '2026-09-28', value_label: 'No', recorded_value: 0, recorded_value_label: 'No', score: 0, target_met: false, target_reached: false, daily_status: 'danger', question_set_version: '1'}] };
       return { user_id: 1, generated_at: '2026-09-28T09:00:00Z', week: {start: '2026-09-28', through: '2026-09-28'},
         selection_rule: 'The six lowest scored concepts below 80 across selected pillars.', review: { reviewed_count: 1 }, selected_concepts: [concept], candidates: [concept],
         not_selected_pillars: [{pillar_key: 'nutrition', label: 'Nutrition'}], cache: {status: 'stale', generated_at: '2026-09-28T08:00:00Z'} };
@@ -100,6 +101,10 @@ test('insight report exposes the full ranked review, earlier zero score and a lo
   const html = await render('insight');
   assert.match(html, /aria-label="Insight selection report"/);
   assert.match(html, /Full concept review/);
+  assert.match(html, /Saved answers/);
+  assert.match(html, /Saved value: 0/);
+  assert.match(html, /Interpreted answer: No/);
+  assert.match(html, /Question version: 1/);
   assert.match(html, /Earlier question/);
   assert.match(html, /0\/100/);
   assert.match(html, /1 of 3/);

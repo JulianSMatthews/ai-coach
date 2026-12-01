@@ -1083,6 +1083,44 @@ def _normalize_option_value(defn: PillarTrackerConceptDefinition, value: Any) ->
     return normalized
 
 
+def _recorded_binary_reflection_label(defn: PillarTrackerConceptDefinition, row: DailyPillarTrackerEntry) -> str | None:
+    """Recognise original binary answers without reinterpreting current scale values."""
+    if (
+        defn.concept_key not in {"emotional_awareness", "mindfulness_presence"}
+        or defn.score_mode != "likert"
+        or defn.score_floor != 0
+        or defn.score_ceiling != 3
+    ):
+        return None
+    label = str(getattr(row, "value_label", "") or "").strip().casefold()
+    value = _safe_float(getattr(row, "value_num", None))
+    # Stored Yes=1 overlaps today's A little=1. Only the recorded label proves
+    # it was a positive binary answer; unlabelled/current scale answers stay put.
+    if label == "yes" and value in {1.0, defn.score_ceiling}:
+        return "Yes"
+    if label == "no" and value == 0:
+        return "No"
+    return None
+
+
+def _recorded_option_value(defn: PillarTrackerConceptDefinition, row: DailyPillarTrackerEntry) -> float | None:
+    label = _recorded_binary_reflection_label(defn, row)
+    if label == "Yes":
+        return defn.score_ceiling
+    if label == "No":
+        return defn.score_floor
+    return _normalize_option_value(defn, getattr(row, "value_num", None))
+
+
+def _recorded_value_label(defn: PillarTrackerConceptDefinition, row: DailyPillarTrackerEntry, value: float) -> str | None:
+    return (
+        _recorded_binary_reflection_label(defn, row)
+        or _to_value_label(defn, value)
+        or str(getattr(row, "value_label", "") or "").strip()
+        or None
+    )
+
+
 def _is_not_applicable(defn: PillarTrackerConceptDefinition, value: float | None) -> bool:
     return defn.not_applicable_value is not None and value == defn.not_applicable_value
 
@@ -1201,7 +1239,7 @@ def _concept_okr_actual_achieved(
 ) -> dict[str, Any]:
     effective_start = _effective_okr_window_start(resolved_target, week_days, anchor)
     logged_values = [
-        _safe_float((evaluations_for_concept.get(day) or {}).get("value"))
+        _safe_float((evaluations_for_concept.get(day) or {}).get("okr_value", (evaluations_for_concept.get(day) or {}).get("value")))
         for day in week_days
         if effective_start <= day <= anchor
         and not (evaluations_for_concept.get(day) or {}).get("not_applicable")
@@ -1787,15 +1825,19 @@ def _build_concept_week_evaluations(
                 row = None
             active_definition = day_definition or concept_def
             value = None
+            okr_value = None
             value_label = None
             target_reached = None
             daily_status = None
             daily_positive = None
             if row is not None and getattr(row, "value_num", None) is not None:
-                value = _normalize_option_value(active_definition, getattr(row, "value_num", 0))
+                # Binary Yes=1 stays one recorded unit for the existing OKR
+                # calculation even when its current scale equivalent is 3/3.
+                okr_value = _normalize_option_value(active_definition, getattr(row, "value_num", None))
+                value = _recorded_option_value(active_definition, row)
             not_applicable = historical_written or _is_not_applicable(active_definition, value)
             if value is not None:
-                value_label = _to_value_label(active_definition, value) or str(getattr(row, "value_label", "") or "").strip() or None
+                value_label = _recorded_value_label(active_definition, row, value)
             if value is not None and not not_applicable:
                 target_reached = _value_meets_threshold(
                     resolved_target.success_direction,
@@ -1840,6 +1882,7 @@ def _build_concept_week_evaluations(
             concept_rows[day] = {
                 "row": row,
                 "value": value,
+                "okr_value": okr_value,
                 "value_label": value_label,
                 "not_applicable": not_applicable,
                 "score": score,
@@ -2787,15 +2830,12 @@ def get_pillar_tracker_detail(
                 "target_value": resolved_target.target_value,
                 "options": [{"value": option.value, "label": option.label} for option in concept_def.options],
                 "value": (
-                    _normalize_option_value(concept_def, current_row.value_num)
+                    today_eval.get("value")
                     if current_row and current_row.value_num is not None
                     else None
                 ),
                 "value_label": (
-                    _to_value_label(
-                        concept_def,
-                        _normalize_option_value(concept_def, current_row.value_num),
-                    )
+                    today_eval.get("value_label")
                     if current_row and current_row.value_num is not None
                     else None
                 ),

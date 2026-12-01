@@ -1632,6 +1632,8 @@ export type AdminInsightConcept = {
   status: "off_track" | "on_track" | "unlogged" | "not_applicable";
   is_historical: boolean;
   is_working_on: boolean;
+  checkin_on_track?: boolean | null;
+  on_track_basis?: "check_ins" | "score" | "unknown";
   answered_days_count: number;
   scored_days_count: number;
   elapsed_days: number;
@@ -1660,6 +1662,17 @@ export type AdminInsightSelectionReport = {
     suggestion_rank: number | null;
     eligible_for_suggestion: boolean;
     selection_reason: string;
+    days?: Array<{
+      date: string;
+      value_label: string | null;
+      recorded_value: number | null;
+      recorded_value_label: string | null;
+      score: number | null;
+      target_met: boolean | null;
+      target_reached: boolean | null;
+      daily_status: string | null;
+      question_set_version: string | null;
+    }>;
   }>;
   not_selected_pillars: Array<{ pillar_key: string; label: string }>;
   cache: { status: "current" | "stale" | "missing"; matches_current_selection: boolean; generated_at: string | null };

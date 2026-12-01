@@ -185,12 +185,32 @@ class CoachInsightReviewTests(unittest.TestCase):
             "pillar_key", "pillar_label", "concept_key", "label", "is_selected", "status",
             "signal", "anchor_date", "score", "target_label",
             "is_working_on", "is_historical", "answered_days_count", "scored_days_count", "elapsed_days", "evidence_end_date",
+            "checkin_on_track", "on_track_basis",
         })
         for field in ("content", "matched_by", "guidance", "reflection", "reason", "latest_value"):
             self.assertNotIn(field, result)
         self.library.assert_not_called()
         self.coaching.assert_not_called()
         self.ai.assert_not_called()
+
+    def test_recorded_checkin_achievement_excludes_low_intensity_scores_without_changing_ranking(self):
+        achieved = self.concept("mindfulness_presence", score=67)
+        achieved["checkin_on_track"] = True
+        failed = self.concept("emotional_awareness", score=33)
+        failed["checkin_on_track"] = False
+        unknown = self.concept("pattern_recognition", score=60)
+        self.add_pillar("reflection", [achieved, unknown, failed])
+        result = self.result()
+        self.assertEqual([row["concept_key"] for row in result["available_concepts"]], ["emotional_awareness", "pattern_recognition"])
+        self.assertEqual([row["score"] for row in result["available_concepts"]], [33, 60])
+        self.assertEqual(result["review"]["on_track_count"], 1)
+        candidates, _ = insight._review_concepts(1)
+        on_track = next(row for row in candidates if row["concept_key"] == "mindfulness_presence")
+        self.assertEqual(on_track["current_score"], 67)
+        self.assertEqual(on_track["on_track_basis"], "check_ins")
+        fallback = next(row for row in candidates if row["concept_key"] == "pattern_recognition")
+        self.assertIsNone(fallback["checkin_on_track"])
+        self.assertEqual(fallback["status"], "off_track")
 
     def test_all_on_track_has_no_selected_concepts(self):
         self.add_pillar("purpose", [self.concept("direction_vision", score=100)])
