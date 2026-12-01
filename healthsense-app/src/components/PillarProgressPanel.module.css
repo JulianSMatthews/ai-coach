@@ -9,6 +9,180 @@
   color: var(--text-primary);
 }
 
+.overview {
+  container-type: inline-size;
+}
+
+.chartCaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-top: 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pillarGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 12px;
+  margin-top: 14px;
+}
+
+.pillarColumn {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: center;
+  font: inherit;
+}
+
+button.pillarColumn {
+  cursor: pointer;
+}
+
+button.pillarColumn:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+button.pillarColumn:hover .pillarLabel,
+button.pillarColumn:focus-visible .pillarLabel {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.pillarScore {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 23px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.pillarMark {
+  display: flex;
+  width: min(62px, 75%);
+  flex-direction: column;
+  align-items: center;
+}
+
+.pillarCapital,
+.pillarBase {
+  display: block;
+  width: 100%;
+  height: 6px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.pillarBase {
+  width: calc(100% + 6px);
+}
+
+.pillarTrack {
+  position: relative;
+  display: block;
+  width: calc(100% - 10px);
+  height: 100px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--border) 60%, var(--surface));
+}
+
+.pillarFill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--pillar-accent);
+  background-image: linear-gradient(90deg, transparent 20%, rgb(255 255 255 / 14%) 20%, rgb(255 255 255 / 14%) 35%, transparent 35%, transparent 65%, rgb(0 0 0 / 6%) 65%, rgb(0 0 0 / 6%) 80%, transparent 80%);
+}
+
+.pillarColumn[data-score-state="unscored"] .pillarTrack {
+  background: repeating-linear-gradient(135deg, var(--surface) 0, var(--surface) 4px, var(--border) 4px, var(--border) 7px);
+}
+
+.pillarColumn[data-score-state="not-selected"] .pillarTrack {
+  background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.pillarColumn[data-score-state="not-selected"] .pillarScore,
+.pillarColumn[data-score-state="not-selected"] .pillarLabel {
+  color: var(--text-secondary);
+}
+
+.pillarLabel {
+  align-self: stretch;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.pillarStatus {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pillarStatus[data-status="green"] {
+  color: #4e7a1f;
+}
+
+.pillarStatus[data-status="amber"] {
+  color: #925c0b;
+}
+
+.pillarStatus[data-status="red"] {
+  color: #ac433a;
+}
+
+.chartNote {
+  margin-top: 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.chartNote + .chartNote {
+  margin-top: 8px;
+}
+
+@container (min-width: 36rem) {
+  .pillarGrid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .pillarTrack {
+    height: 176px;
+  }
+}
+
+:global(:root[data-theme="dark"]) .pillarStatus[data-status="green"] {
+  color: #b4d995;
+}
+
+:global(:root[data-theme="dark"]) .pillarStatus[data-status="amber"] {
+  color: #f5c67e;
+}
+
+:global(:root[data-theme="dark"]) .pillarStatus[data-status="red"] {
+  color: #ffafa5;
+}
+
 :global(:root[data-theme="dark"]) .pillarSurface {
   background-color: #000;
   border-color: var(--border);

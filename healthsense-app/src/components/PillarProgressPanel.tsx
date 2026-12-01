@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import type {
   PillarProgressConcept,
   PillarProgressGuidance,
@@ -10,12 +11,12 @@ import type {
 } from "@/lib/api";
 import {
   conceptProgressAriaLabel,
+  progressPillarOverview,
   progressScoreLabel,
   progressStatusColor,
   progressStatusLabel,
   progressWeekLabel,
   requestConceptGuidance,
-  sortProgressPillars,
 } from "@/lib/pillarProgress";
 import { getPillarPalette } from "@/lib/pillars";
 import PillarIcon from "@/components/PillarIcon";
@@ -209,6 +210,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
 
   const detailOpen = Boolean(selection || pillarDetail);
   const selectionHasScoredAnswers = Boolean(selection && selection.concept.scored_days_count > 0);
+  const overviewPillars = progress ? progressPillarOverview(progress.pillars) : [];
 
   return (
     <section className={`flex h-full min-h-0 flex-col ${detailOpen ? "pb-[calc(7rem+env(safe-area-inset-bottom))] pt-4 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] sm:pt-6" : "pb-[calc(6rem+env(safe-area-inset-bottom))] pt-4 sm:pt-6"}`} aria-label="Pillar progress">
@@ -329,13 +331,13 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
             {progress?.rag_explanation ? <p className="mt-4 text-xs leading-6 text-[var(--text-secondary)]">{progress.rag_explanation}</p> : null}
           </article>
         ) : (
-          <article aria-label="Pillar progress overview" className="mx-auto w-full min-w-0 max-w-[29rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6">
+          <article aria-label="Pillar progress overview" className={`mx-auto w-full min-w-0 max-w-[48rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6 ${styles.overview}`}>
             <div className="border-b border-[var(--border)] pb-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="min-w-0 flex-1 text-[22px] font-semibold leading-7 text-[var(--text-primary)]">Pillar progress</h2>
                 <button type="button" onClick={onEditGoals} className="min-h-11 shrink-0 text-[11px] font-semibold text-[var(--text-secondary)] underline underline-offset-4">Edit goals</button>
               </div>
-              {progress ? <p className="mt-2 text-[11px] leading-5 text-[var(--text-secondary)]">{progressWeekLabel(progress.week.start, progress.week.through)} · Week to date · Choose a pillar</p> : null}
+              {progress ? <p className="mt-2 text-[12px] leading-5 text-[var(--text-secondary)]">{progressWeekLabel(progress.week.start, progress.week.through)} · Week to date</p> : null}
             </div>
             {loading ? <p role="status" className="py-4 text-sm text-[var(--text-secondary)]">Loading your progress…</p> : null}
             {error ? (
@@ -345,37 +347,66 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
               </div>
             ) : null}
             {progress ? (
-              <div className="mt-2 divide-y divide-[var(--border)]">
-                {sortProgressPillars(progress.pillars).map((pillar) => {
-                  const palette = getPillarPalette(pillar.pillar_key);
-                  return (
-                    <button
-                      key={pillar.pillar_key}
-                      type="button"
-                      ref={(node) => {
-                        const key = `pillar:${pillar.pillar_key}`;
-                        if (node) conceptButtonRefs.current.set(key, node);
-                        else conceptButtonRefs.current.delete(key);
-                      }}
-                      onClick={() => openPillarDetail(pillar)}
-                      className="flex min-h-20 w-full items-center gap-3 py-4 text-left text-[var(--text-primary)] transition active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2"
-                      aria-label={`${pillar.label}: ${pillar.score == null ? "not scored" : `${progressScoreLabel(pillar.score)} out of 100`}, ${progressStatusLabel(pillar.status, pillar.score)}. View concepts`}
-                    >
-                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full" style={{ color: palette.accent, backgroundColor: palette.bg }}><PillarIcon pillarKey={pillar.pillar_key} className="h-6 w-6" /></span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block break-words text-[17px] font-semibold leading-tight">{pillar.label}</span>
-                        <span className="mt-1 block text-[11px] leading-4">{progressStatusLabel(pillar.status, pillar.score)}</span>
-                        <span className="mt-1 block text-[11px] font-semibold sm:hidden">View concepts</span>
-                      </span>
-                      <ProgressCircle score={pillar.score} status={pillar.status} context />
-                      <span className="flex shrink-0 items-center gap-1 text-[11px] font-semibold">
-                        <span className="hidden leading-tight sm:block">View concepts</span>
-                        <ForwardChevron />
-                      </span>
-                    </button>
-                  );
-                })}
-                {!progress.pillars.length ? <p className="py-4 text-base leading-7 text-[var(--text-secondary)]">Choose your pillars in Preferences to start building your progress.</p> : null}
+              <div>
+                <div className={styles.chartCaption}>
+                  <span>Scores out of 100</span>
+                  <span>Choose a pillar</span>
+                </div>
+                <div className={styles.pillarGrid} role="group" aria-label="Pillar scores on a zero to one hundred scale">
+                  {overviewPillars.map((entry) => {
+                    const pillar = entry.progress;
+                    const rawScore = pillar?.score;
+                    const score = typeof rawScore === "number" && Number.isFinite(rawScore) && pillar?.status !== "grey"
+                      ? Math.max(0, Math.min(100, rawScore)) : null;
+                    const scoreState = !pillar ? "not-selected" : score == null ? "unscored" : "scored";
+                    const content = (
+                      <>
+                        <span className={styles.pillarScore} aria-hidden="true">{progressScoreLabel(score)}</span>
+                        <span className={styles.pillarMark} aria-hidden="true">
+                          <span className={styles.pillarCapital} />
+                          <span className={styles.pillarTrack}>
+                            {score != null ? <span className={styles.pillarFill} style={{ height: `${score}%` }} /> : null}
+                          </span>
+                          <span className={styles.pillarBase} />
+                        </span>
+                        <span className={styles.pillarLabel}>{entry.label}</span>
+                        <span className={styles.pillarStatus} data-status={score == null ? "grey" : pillar?.status}>
+                          {pillar ? progressStatusLabel(pillar.status, score) : "Not selected"}
+                        </span>
+                      </>
+                    );
+                    const markProps = {
+                      className: styles.pillarColumn,
+                      "data-pillar-key": entry.pillar_key,
+                      "data-score-state": scoreState,
+                      style: { "--pillar-accent": getPillarPalette(entry.pillar_key).accent } as CSSProperties,
+                    };
+                    return pillar ? (
+                      <button
+                        {...markProps}
+                        key={entry.pillar_key}
+                        type="button"
+                        ref={(node) => {
+                          const key = `pillar:${entry.pillar_key}`;
+                          if (node) conceptButtonRefs.current.set(key, node);
+                          else conceptButtonRefs.current.delete(key);
+                        }}
+                        onClick={() => openPillarDetail(pillar)}
+                        aria-label={`${entry.label}: ${score == null ? "not scored" : `${progressScoreLabel(score)} out of 100`}, ${progressStatusLabel(pillar.status, score)}. View concepts`}
+                      >
+                        {content}
+                      </button>
+                    ) : (
+                      <div {...markProps} key={entry.pillar_key} role="img" aria-label={`${entry.label}: Not selected`}>
+                        {content}
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className={styles.chartNote}>Scores reflect recorded check-ins. Missing and not-applicable answers are excluded.</p>
+                {overviewPillars.some((entry) => !entry.progress) ? (
+                  <p className={styles.chartNote}>Choose your pillars in Preferences. Unselected pillars are not scored.</p>
+                ) : null}
               </div>
             ) : null}
           </article>

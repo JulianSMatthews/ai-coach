@@ -15,6 +15,9 @@ const iconCode = compile('src/components/PillarIcon.tsx');
 const guidanceIconCode = compile('src/components/GuidanceIcon.tsx');
 const guidanceSectionsCode = compile('src/components/ConceptGuidanceSections.tsx');
 const guidanceCardCode = compile('src/components/ConceptGuidanceCard.tsx');
+const cssModule = { default: new Proxy({ guidanceReveal: 'guidance-reveal', reflectionReveal: 'reflection-reveal' }, {
+  get: (classes, name) => classes[name] || String(name),
+}) };
 
 function sample() {
   const concept = (key, label, score, extra = {}) => ({
@@ -41,6 +44,7 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
   const calls = [], frames = [], focused = [];
   const equal = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
   const react = {
+    createElement: require('react').createElement,
     useState(initial) {
       const index = cursor++;
       if (!slots[index]) slots[index] = { value: typeof initial === 'function' ? initial() : initial };
@@ -82,7 +86,7 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
   vm.runInNewContext(guidanceSectionsCode, {
     exports: guidanceSectionsExports,
     require(name) {
-      if (name === './PillarProgressPanel.module.css') return { default: { guidanceReveal: 'guidance-reveal', reflectionReveal: 'reflection-reveal' } };
+      if (name === './PillarProgressPanel.module.css') return cssModule;
       return name === '@/components/GuidanceIcon' ? guidanceIconExports : require(name);
     },
   });
@@ -98,7 +102,7 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
     exports, AbortController, URLSearchParams, fetch: fetcher, Error,
     requestAnimationFrame: fn => frames.push(fn),
     require(name) {
-      if (name === './PillarProgressPanel.module.css') return { default: { pillarSurface: 'pillar-surface', scoreCircle: 'score-circle', guidanceReveal: 'guidance-reveal', reflectionReveal: 'reflection-reveal' } };
+      if (name === './PillarProgressPanel.module.css') return cssModule;
       return name === 'react' ? react : name === '@/lib/pillarProgress' ? helperExports : name === '@/lib/pillars' ? paletteExports : name === '@/components/PillarIcon' ? iconExports : name === '@/components/ConceptGuidanceSections' ? guidanceSectionsExports : name === '@/components/ConceptGuidanceCard' ? guidanceCardExports : require(name);
     },
   });
@@ -130,6 +134,12 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
   };
   return {
     calls, focused, flush, text: () => text(tree),
+    pillarMarks: () => all(tree, node => node.props?.['data-pillar-key']).map(node => ({
+      key: node.props['data-pillar-key'], state: node.props['data-score-state'], type: node.type,
+      disabled: Boolean(node.props.disabled), interactive: typeof node.props.onClick === 'function',
+      label: node.props['aria-label'], text: text(node).replace(/\s+/g, ' ').trim(),
+      heights: all(node, child => child.props?.style?.height != null).map(child => child.props.style.height),
+    })),
     rows: () => all(tree, node => node.type === 'article').map(node => ({
       label: node.props['aria-label'], style: node.props.style, className: node.props.className, text: text(node).replace(/\s+/g, ' ').trim(),
       grids: all(node, child => child.props?.style?.gridTemplateColumns).map(child => child.props.style.gridTemplateColumns),
@@ -168,6 +178,54 @@ test('opening progress shows only pillars and opening concept scores does not ge
   assert.equal(h.calls.length, 1);
   assert.ok(h.buttons().includes('Contribution: Needs attention, 0 out of 100. Get guidance'));
   assert.match(h.text(), /Get guidance/);
+});
+
+test('the graph includes all six pillars while only selected pillars can open concepts', async t => {
+  const h = harness(); t.after(() => h.unmount()); await h.flush();
+  const marks = h.pillarMarks();
+  assert.deepEqual(marks.map(mark => mark.key), ['reflection', 'purpose', 'resilience', 'recovery', 'nutrition', 'training']);
+  const selected = marks.filter(mark => mark.state !== 'not-selected');
+  assert.deepEqual(selected.map(mark => mark.key), ['purpose', 'resilience']);
+  assert.ok(selected.every(mark => mark.type === 'button' && mark.interactive && !mark.disabled));
+  const unselected = marks.filter(mark => mark.state === 'not-selected');
+  assert.ok(unselected.every(mark => !mark.interactive || mark.disabled));
+  assert.ok(unselected.every(mark => /Not selected/.test(mark.text)));
+  assert.ok(unselected.every(mark => !mark.heights.some(height => /^\d+(?:\.\d+)?%$/.test(String(height)))));
+  assert.match(h.text(), /100/);
+  assert.equal(h.calls.length, 1);
+  await h.click('Resilience:');
+  assert.match(h.text(), /Adaptability/);
+  assert.equal(h.calls.length, 1);
+});
+
+test('recorded zero, missing scores, and bounded score heights remain distinct in the graph', async t => {
+  const data = sample();
+  const template = data.pillars[0];
+  data.pillars = [
+    { ...template, pillar_key: 'reflection', label: 'Reflection', score: -20, status: 'red' },
+    { ...template, pillar_key: 'purpose', label: 'Purpose', score: 0, status: 'red' },
+    { ...template, pillar_key: 'resilience', label: 'Resilience', score: null, status: 'grey' },
+    { ...template, pillar_key: 'recovery', label: 'Recovery', score: 100, status: 'green' },
+    { ...template, pillar_key: 'nutrition', label: 'Nutrition', score: 140, status: 'green' },
+    { ...template, pillar_key: 'training', label: 'Training', score: 45.5, status: 'red' },
+  ];
+  const h = harness(undefined, data); t.after(() => h.unmount()); await h.flush();
+  const marks = new Map(h.pillarMarks().map(mark => [mark.key, mark]));
+  assert.equal(marks.get('purpose').state, 'scored');
+  assert.ok(marks.get('purpose').heights.includes('0%'));
+  assert.match(marks.get('purpose').label, /0 out of 100.*Needs attention/);
+  assert.equal(marks.get('resilience').state, 'unscored');
+  assert.match(marks.get('resilience').text, /—.*Not scored/);
+  assert.ok(!marks.get('resilience').heights.some(height => /^\d+(?:\.\d+)?%$/.test(String(height))));
+  assert.ok(marks.get('reflection').heights.includes('0%'));
+  assert.ok(marks.get('recovery').heights.includes('100%'));
+  assert.ok(marks.get('nutrition').heights.includes('100%'));
+  assert.ok(marks.get('training').heights.includes('45.5%'));
+  assert.equal(h.calls.length, 1);
+  await h.click('Purpose:');
+  await h.click('Back to pillars');
+  assert.match(h.focused.at(-1), /^Purpose:.*View concepts$/);
+  assert.equal(h.calls.length, 1);
 });
 
 test('cue-card entry opens the requested pillar and Back returns to the overview without reopening it', async t => {
@@ -318,9 +376,8 @@ test('overview shows only pillars and each pillar exposes every optional and his
   const pillarButtons = overview.buttonItems.filter(button => /View concepts$/.test(button.label));
   assert.deepEqual(pillarButtons.map(button => button.label.split(':')[0]), Object.keys(definitions));
   assert.ok(pillarButtons.every(button => !button.className.split(' ').includes('border') && !/\brounded-/.test(button.className)));
-  assert.ok(overview.icons.length >= 6);
   assert.ok(overview.icons.every(icon => String(icon) === 'true'));
-  assert.doesNotMatch(h.text(), /Question about|daily check-ins complete|Scores use your recorded/);
+  assert.doesNotMatch(h.text(), /Question about/);
   assert.equal(h.calls.length, 1);
   for (const [key, concepts] of Object.entries(definitions)) {
     await h.click(`${key}:`);

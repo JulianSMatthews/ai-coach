@@ -9,7 +9,7 @@ const compiled = ts.transpileModule(fs.readFileSync('src/lib/pillarProgress.ts',
 }).outputText;
 const context = { exports: {}, fetch, Date };
 vm.runInNewContext(compiled, context);
-const { progressScoreLabel, progressStatusLabel, progressStatusColor, conceptProgressAriaLabel, conceptProgressShortLabel, sortProgressPillars, requestConceptGuidance } = context.exports;
+const { progressScoreLabel, progressStatusLabel, progressStatusColor, conceptProgressAriaLabel, conceptProgressShortLabel, sortProgressPillars, progressPillarOverview, requestConceptGuidance } = context.exports;
 
 test('absent and non-finite scores stay grey while recorded zero stays scored', () => {
   assert.equal(progressScoreLabel(null), '—');
@@ -49,6 +49,34 @@ test('pillars follow the visible app order without mutating the API response', (
   const input = ['training', 'purpose', 'nutrition', 'recovery', 'reflection', 'resilience'].map(pillar_key => ({ pillar_key }));
   assert.equal(sortProgressPillars(input).map(item => item.pillar_key).join(','), 'reflection,purpose,resilience,recovery,nutrition,training');
   assert.equal(input[0].pillar_key, 'training');
+});
+
+test('the overview includes all six pillars without inventing scores for unselected pillars', () => {
+  const purpose = { pillar_key: 'purpose', label: 'Purpose', score: 0, status: 'red' };
+  const recovery = { pillar_key: 'recovery', label: 'Recovery', score: null, status: 'grey' };
+  const input = [recovery, purpose];
+  const overview = progressPillarOverview(input);
+  assert.equal(overview.map(item => item.pillar_key).join(','), 'reflection,purpose,resilience,recovery,nutrition,training');
+  assert.equal(overview.find(item => item.pillar_key === 'purpose').progress, purpose);
+  assert.equal(overview.find(item => item.pillar_key === 'recovery').progress, recovery);
+  assert.equal(overview.find(item => item.pillar_key === 'reflection').label, 'Reflection');
+  assert.ok(overview.filter(item => !['purpose', 'recovery'].includes(item.pillar_key)).every(item => item.progress === null));
+  assert.deepEqual(input, [recovery, purpose]);
+  assert.equal(input[0], recovery);
+  assert.equal(purpose.score, 0);
+  assert.equal(recovery.score, null);
+});
+
+test('an empty overview still shows six unselected pillars and preserves future API pillars after them', () => {
+  const empty = progressPillarOverview([]);
+  assert.equal(empty.length, 6);
+  assert.ok(empty.every(item => item.progress === null));
+  const future = { pillar_key: 'future_pillar', label: 'Future pillar', score: 72, status: 'amber' };
+  const overview = progressPillarOverview([future]);
+  assert.equal(overview.length, 7);
+  assert.equal(overview.at(-1).pillar_key, future.pillar_key);
+  assert.equal(overview.at(-1).label, future.label);
+  assert.equal(overview.at(-1).progress, future);
 });
 
 const selection = () => ({ userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-18', signal: new AbortController().signal });

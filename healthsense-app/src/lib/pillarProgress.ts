@@ -60,6 +60,20 @@ export function sortProgressPillars(pillars: PillarProgressPillar[]): PillarProg
   });
 }
 
+export function progressPillarOverview(pillars: PillarProgressPillar[]): {
+  pillar_key: string;
+  label: string;
+  progress: PillarProgressPillar | null;
+}[] {
+  const byKey = new Map(pillars.map((pillar) => [pillar.pillar_key, pillar]));
+  const keys = [...PILLAR_ORDER, ...pillars.map((pillar) => pillar.pillar_key).filter((key) => !PILLAR_ORDER.includes(key))];
+  return [...new Set(keys)].map((pillar_key) => ({
+    pillar_key,
+    label: byKey.get(pillar_key)?.label || pillar_key.charAt(0).toUpperCase() + pillar_key.slice(1).replace(/_/g, " "),
+    progress: byKey.get(pillar_key) ?? null,
+  }));
+}
+
 export function progressScoreLabel(score: number | null | undefined): string {
   return typeof score === "number" && Number.isFinite(score)
     ? String(Math.round(Math.max(0, Math.min(100, score))))
