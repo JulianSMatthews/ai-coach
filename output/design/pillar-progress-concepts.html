@@ -1,0 +1,154 @@
+<div id="pillar-progress-concepts" class="viz-carousel viz-dotted-background" aria-label="Pillar progress design options">
+  <section data-variant="Filled pillars" aria-label="Filled pillar design">
+    <div class="pp-stage"><article class="pp-product" data-treatment="filled" aria-label="Filled pillar progress preview"></article></div>
+  </section>
+  <section data-variant="Rising pillars" aria-label="Rising pillar design" hidden>
+    <div class="pp-stage"><article class="pp-product" data-treatment="rising" aria-label="Rising pillar progress preview"></article></div>
+  </section>
+</div>
+<style>
+  #pillar-progress-concepts { color-scheme: light dark; }
+  #pillar-progress-concepts .pp-stage { padding: 24px 12px; min-height: 590px; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box; }
+  #pillar-progress-concepts .pp-product {
+    --pp-bg: light-dark(#ffffff, #211a16);
+    --pp-text: light-dark(#1e1b16, #f4ecdf);
+    --pp-muted: light-dark(#6b6257, #d1c3b4);
+    --pp-line: light-dark(#e7e1d6, #4c4035);
+    --pp-track: light-dark(#f0ece6, #362e27);
+    --pp-active: light-dark(#111111, #f4ecdf);
+    --pp-on-active: light-dark(#ffffff, #15110d);
+    --pp-green: light-dark(#4e7a1f, #b4d995);
+    --pp-amber: light-dark(#925c0b, #f5c67e);
+    --pp-red: light-dark(#ac433a, #ffafa5);
+    --pp-column-height: 176px;
+    box-sizing: border-box; width: 100%; max-width: 620px; padding: 24px;
+    border-radius: 30px; background: var(--pp-bg); color: var(--pp-text);
+    border: 1px solid var(--pp-line); font: 14px/1.5 system-ui, sans-serif;
+  }
+  #pillar-progress-concepts .pp-product * { box-sizing: border-box; }
+  #pillar-progress-concepts .pp-example { font-size: 11px; color: var(--pp-muted); margin: 0 0 16px; }
+  #pillar-progress-concepts .pp-header { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+  #pillar-progress-concepts .pp-title { font: 500 27px/1.15 Georgia, serif; margin: 0; }
+  #pillar-progress-concepts .pp-week { margin: 8px 0 0; color: var(--pp-muted); font-size: 13px; }
+  #pillar-progress-concepts .pp-goals { appearance: none; background: transparent; color: var(--pp-muted); font: 500 12px/1.4 system-ui, sans-serif; border: 0; padding: 10px 0 10px 8px; text-decoration: underline; text-underline-offset: 4px; white-space: nowrap; }
+  #pillar-progress-concepts .pp-axis { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--pp-line); margin: 18px 0 0; padding-top: 16px; font-size: 11px; color: var(--pp-muted); }
+  #pillar-progress-concepts .pp-chart { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  #pillar-progress-concepts .pp-pillar { min-width: 0; appearance: none; border: 0; background: transparent; color: var(--pp-text); font: inherit; padding: 0; text-align: center; }
+  #pillar-progress-concepts .pp-mark { height: calc(var(--pp-column-height) + 40px); position: relative; display: flex; align-items: flex-end; justify-content: center; padding: 0 12px; }
+  #pillar-progress-concepts .pp-score { position: absolute; top: 0; left: 0; right: 0; font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  #pillar-progress-concepts .pp-column { position: relative; height: var(--pp-column-height); width: 100%; max-width: 52px; background: var(--pp-track); border-radius: 3px 3px 0 0; }
+  #pillar-progress-concepts .pp-fill { position: absolute; bottom: 0; left: 0; right: 0; height: calc(var(--pp-score) * 1%); background: var(--pp-color); border-radius: 3px 3px 0 0; }
+  #pillar-progress-concepts .pp-column::before { content: ""; position: absolute; top: -5px; left: -5px; right: -5px; height: 6px; border-radius: 2px; background: var(--pp-track); }
+  #pillar-progress-concepts .pp-column::after { content: ""; position: absolute; bottom: 0; left: -6px; right: -6px; height: 7px; border-radius: 2px; background: color-mix(in srgb, var(--pp-color) 42%, var(--pp-bg)); }
+  #pillar-progress-concepts .pp-column[data-empty="true"] { background: repeating-linear-gradient(135deg, var(--pp-track) 0, var(--pp-track) 5px, var(--pp-bg) 5px, var(--pp-bg) 8px); }
+  #pillar-progress-concepts .pp-column[data-empty="true"]::after { background: var(--pp-track); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-column { height: calc(var(--pp-column-height) * var(--pp-score) / 100); background: var(--pp-color); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-column::before { background: var(--pp-color); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-column::after { background: var(--pp-color); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-fill { display: none; }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-score { top: auto; bottom: calc(var(--pp-column-height) * var(--pp-score) / 100 + 10px); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-column[data-empty="true"] { height: var(--pp-column-height); background: repeating-linear-gradient(135deg, var(--pp-track) 0, var(--pp-track) 5px, var(--pp-bg) 5px, var(--pp-bg) 8px); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-column[data-empty="true"]::before,
+  #pillar-progress-concepts [data-treatment="rising"] .pp-column[data-empty="true"]::after { background: var(--pp-track); }
+  #pillar-progress-concepts [data-treatment="rising"] .pp-pillar[data-empty="true"] .pp-score { top: 0; bottom: auto; }
+  #pillar-progress-concepts .pp-name { display: block; padding-top: 11px; border-top: 1px solid var(--pp-line); font-size: 12px; font-weight: 500; }
+  #pillar-progress-concepts .pp-status { display: block; margin-top: 3px; min-height: 34px; color: var(--pp-muted); font-size: 11px; line-height: 1.4; }
+  #pillar-progress-concepts .pp-status[data-status="green"] { color: var(--pp-green); }
+  #pillar-progress-concepts .pp-status[data-status="amber"] { color: var(--pp-amber); }
+  #pillar-progress-concepts .pp-status[data-status="red"] { color: var(--pp-red); }
+  #pillar-progress-concepts .pp-pillar[aria-pressed="true"] .pp-name { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+  #pillar-progress-concepts .pp-selection { border-top: 1px solid var(--pp-line); margin-top: 14px; padding-top: 16px; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  #pillar-progress-concepts .pp-selected-title { margin: 0; font-weight: 500; font-size: 15px; }
+  #pillar-progress-concepts .pp-coverage { margin: 3px 0 0; color: var(--pp-muted); font-size: 12px; }
+  #pillar-progress-concepts .pp-view { appearance: none; padding: 11px 14px; border: 0; border-radius: 22px; background: var(--pp-active); color: var(--pp-on-active); font: 500 12px/1.4 system-ui, sans-serif; white-space: nowrap; min-height: 44px; }
+  #pillar-progress-concepts .pp-note { color: var(--pp-muted); font-size: 11px; margin: 16px 0 0; }
+  #pillar-progress-concepts .pp-concepts { border-top: 1px solid var(--pp-line); margin-top: 14px; padding-top: 14px; }
+  #pillar-progress-concepts .pp-concept { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; }
+  #pillar-progress-concepts .pp-concept span:last-child { font-variant-numeric: tabular-nums; }
+  #pillar-progress-concepts .pp-preferences { margin: 12px 0 0; color: var(--pp-muted); font-size: 12px; }
+  @media (max-width: 520px) {
+    #pillar-progress-concepts .pp-stage { min-height: 815px; padding: 16px 0; }
+    #pillar-progress-concepts .pp-product { padding: 20px 16px; --pp-column-height: 124px; }
+    #pillar-progress-concepts .pp-chart { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 20px; column-gap: 14px; }
+    #pillar-progress-concepts .pp-mark { padding: 0 16px; }
+    #pillar-progress-concepts .pp-name { font-size: 13px; }
+    #pillar-progress-concepts .pp-status { min-height: 16px; }
+    #pillar-progress-concepts .pp-selection { align-items: flex-start; flex-wrap: wrap; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #pillar-progress-concepts .pp-column, #pillar-progress-concepts .pp-fill { transition: height 220ms ease; }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById('pillar-progress-concepts');
+  const pillars = [
+    { key: 'reflection', name: 'Reflection', score: 78, status: 'Building', state: 'amber', complete: 3, color: 'light-dark(#7c5cff, #b7a7ff)', concepts: [['Awareness', 70], ['Presence', 86]] },
+    { key: 'purpose', name: 'Purpose', score: 86, status: 'On track', state: 'green', complete: 3, color: 'light-dark(#0f8b8d, #7bc7c8)', concepts: [['Meaning', 80], ['Values', 92]] },
+    { key: 'resilience', name: 'Resilience', score: 58, status: 'Building', state: 'amber', complete: 2, color: 'light-dark(#44abc3, #87cfe0)', concepts: [['Balance', 50], ['Support', 66]] },
+    { key: 'recovery', name: 'Recovery', score: null, status: 'Not scored', state: 'grey', complete: 0, color: 'light-dark(#c9764f, #e3a688)', concepts: [['Sleep', null], ['Rested', null]] },
+    { key: 'nutrition', name: 'Nutrition', score: 64, status: 'Building', state: 'amber', complete: 2, color: 'light-dark(#f59f21, #f3b04a)', concepts: [['Protein', 50], ['Fruit & veg', 78]] },
+    { key: 'training', name: 'Training', score: 42, status: 'Needs attention', state: 'red', complete: 1, color: 'light-dark(#68b32e, #a7d37f)', concepts: [['Cardio', 34], ['Strength', 50]] }
+  ];
+  const models = [];
+  const saved = window.openai?.widgetState;
+  const savedKey = saved?.modelContent?.selectedPillar || saved?.selectedPillar;
+  const initialKey = pillars.some(p => p.key === savedKey) ? savedKey : 'nutrition';
+  const getPillar = key => pillars.find(p => p.key === key) || pillars[4];
+  const persist = model => {
+    const result = window.openai?.setWidgetState?.({ modelContent: { selectedPillar: model.key, design: model.product.dataset.treatment }, privateContent: { conceptsOpen: model.open } });
+    result?.catch(() => {});
+  };
+  function update(model) {
+    const pillar = getPillar(model.key);
+    model.product.querySelectorAll('.pp-pillar').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.key === pillar.key)));
+    model.product.querySelector('.pp-selected-title').textContent = `${pillar.name} · ${pillar.score == null ? 'Not scored' : pillar.score + ' / 100'}`;
+    model.product.querySelector('.pp-coverage').textContent = `${pillar.complete} of 3 daily check-ins complete`;
+    const concepts = model.product.querySelector('.pp-concepts');
+    concepts.hidden = !model.open;
+    concepts.innerHTML = pillar.concepts.map(([name, score]) => `<div class="pp-concept"><span>${name}</span><span>${score == null ? '—' : score + ' / 100'}</span></div>`).join('');
+    model.product.querySelector('.pp-view').textContent = model.open ? 'Hide concepts' : 'View concepts';
+    model.product.querySelector('.pp-view').setAttribute('aria-expanded', String(model.open));
+    model.product.style.setProperty('--pp-column-height', `${model.options.height}px`);
+  }
+  root.querySelectorAll('.pp-product').forEach((product, index) => {
+    product.innerHTML = `
+      <p class="pp-example">Design preview · Illustrative scores</p>
+      <header class="pp-header"><h2 class="pp-title">Pillar progress</h2><button type="button" class="pp-goals cursor-interaction" aria-expanded="false">Edit goals</button></header>
+      <p class="pp-week">This week so far · Scores out of 100</p>
+      <div class="pp-axis"><span>0 at base · 100 at full height</span><span>Tap a pillar</span></div>
+      <div class="pp-chart" role="group" aria-label="Six week-to-date pillar scores from zero to one hundred">
+        ${pillars.map(p => `<button type="button" class="pp-pillar cursor-interaction" data-key="${p.key}" data-empty="${p.score == null}" aria-pressed="false" aria-label="${p.name}: ${p.score == null ? 'no scored answers' : p.score + ' out of 100, ' + p.status}. Show summary" style="--pp-color:${p.color};--pp-score:${p.score || 0}"><span class="pp-mark" aria-hidden="true"><span class="pp-score">${p.score == null ? '—' : p.score}</span><span class="pp-column" data-empty="${p.score == null}"><span class="pp-fill"></span></span></span><span class="pp-name">${p.name}</span><span class="pp-status" data-status="${p.state}">${p.status}</span></button>`).join('')}
+      </div>
+      <div class="pp-selection"><div aria-live="polite"><p class="pp-selected-title"></p><p class="pp-coverage"></p></div><button type="button" class="pp-view cursor-interaction" aria-controls="pp-concepts-${index}" aria-expanded="false">View concepts</button></div>
+      <div class="pp-concepts" id="pp-concepts-${index}" hidden></div>
+      <p class="pp-note">Scores use recorded answers. Missing answers are excluded.</p>
+      <p class="pp-preferences" hidden>Goal editing continues in the existing Preferences flow.</p>`;
+    const model = { product, key: initialKey, open: false, options: { height: matchMedia('(max-width: 520px)').matches ? 124 : 176 } };
+    models.push(model);
+    product.querySelectorAll('.pp-pillar').forEach(button => button.addEventListener('click', () => {
+      model.key = button.dataset.key;
+      model.open = false;
+      update(model);
+      persist(model);
+    }));
+    product.querySelector('.pp-view').addEventListener('click', () => { model.open = !model.open; update(model); persist(model); });
+    product.querySelector('.pp-goals').addEventListener('click', event => {
+      const preferences = product.querySelector('.pp-preferences');
+      preferences.hidden = !preferences.hidden;
+      event.currentTarget.setAttribute('aria-expanded', String(!preferences.hidden));
+    });
+    update(model);
+    if (globalThis.Tweak) {
+      const tweak = new Tweak({ container: product, onChange: () => update(model) });
+      tweak.addSlider(model.options, 'height', { label: 'Pillar height', min: 96, max: 200, unit: 'px' });
+    }
+  });
+  window.addEventListener('openai:set_globals', event => {
+    const state = event.detail?.globals?.widgetState;
+    const key = state?.modelContent?.selectedPillar || state?.selectedPillar;
+    if (!pillars.some(p => p.key === key)) return;
+    models.forEach(model => { model.key = key; model.open = false; update(model); });
+  });
+})();
+</script>
