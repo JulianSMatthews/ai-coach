@@ -468,9 +468,7 @@ export type PillarProgressGuidance = {
   generated_at: string;
   source: "ai";
   cached: boolean;
-  insight: string;
   action: string;
-  reflection: string;
 };
 
 export type WeeklyObjectiveOption = {
@@ -599,11 +597,17 @@ export type CoachInsightConcept = {
   concept_key: string;
   label: string;
   is_selected?: boolean;
-  status: "off_track";
+  is_working_on?: boolean;
+  is_historical?: boolean;
+  status: "off_track" | "on_track" | "unlogged" | "not_applicable";
   signal?: string | null;
   anchor_date?: string | null;
-  score: number;
+  score: number | null;
   target_label?: string | null;
+  scored_days_count?: number;
+  answered_days_count?: number;
+  elapsed_days?: number;
+  evidence_end_date?: string | null;
 };
 
 export type CoachInsightReview = {
@@ -611,6 +615,7 @@ export type CoachInsightReview = {
   reviewed_count: number;
   off_track_count: number;
   focus_count?: number;
+  working_on_count?: number;
   on_track_count: number;
   unlogged_count: number;
   not_applicable_count: number;
@@ -629,6 +634,7 @@ export type CoachInsightResponse = {
   concept_label?: string | null;
   review?: CoachInsightReview;
   available_concepts?: CoachInsightConcept[];
+  working_on_concepts?: CoachInsightConcept[];
 };
 
 export type EducationLessonContent = {

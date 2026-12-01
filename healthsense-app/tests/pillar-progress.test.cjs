@@ -80,7 +80,7 @@ test('an empty overview still shows six unselected pillars and preserves future 
 });
 
 const selection = () => ({ userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-18', signal: new AbortController().signal });
-const guidance = (overrides = {}) => ({ source: 'ai', pillar_key: 'purpose', concept_key: 'contribution_connection', week_start: '2026-11-16', through: '2026-11-18', insight: 'You contributed on two answered days.', action: 'Choose one small act of kindness.', reflection: 'What made contributing feel possible?', ...overrides });
+const guidance = (overrides = {}) => ({ source: 'ai', pillar_key: 'purpose', concept_key: 'contribution_connection', week_start: '2026-11-16', through: '2026-11-18', action: 'Choose one small act of kindness.', ...overrides });
 
 test('guidance request sends only the selected concept and preserves cancellation', async () => {
   const picked = selection();
@@ -93,13 +93,16 @@ test('guidance request sends only the selected concept and preserves cancellatio
     return Response.json(guidance());
   });
   assert.equal(result.concept_key, picked.conceptKey);
+  assert.equal(result.action, 'Choose one small act of kindness.');
+  assert.equal(Object.hasOwn(result, 'insight'), false);
+  assert.equal(Object.hasOwn(result, 'reflection'), false);
 });
 
 test('other concepts, weeks, non-AI and missing guidance are rejected without a fallback', async () => {
   for (const overrides of [
     { pillar_key: 'reflection' }, { concept_key: 'values_alignment' },
     { week_start: '2026-11-09' }, { through: '2026-11-17' },
-    { source: 'fallback' }, { action: '' }, { reflection: null },
+    { source: 'fallback' }, { action: '' }, { action: '  ' }, { action: null },
   ]) {
     await assert.rejects(requestConceptGuidance(selection(), async () => Response.json(guidance(overrides))), /check-ins may have changed/);
   }

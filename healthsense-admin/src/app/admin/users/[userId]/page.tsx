@@ -2,11 +2,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import AdminNav from "@/components/AdminNav";
 import AccountTools from "./AccountTools";
+import InsightSelectionReport from "./InsightSelectionReport";
 import {
   getAdminUserDetails,
   getAdminUserAppState,
   getAdminUserActivity,
   getAdminUserPerformance,
+  getAdminUserInsightSelection,
   type AdminUserActivity,
 } from "@/lib/api";
 
@@ -15,6 +17,7 @@ const sections = [
   { key: "overview", label: "Overview" },
   { key: "activity", label: "Activity" },
   { key: "history", label: "Previous week(s)" },
+  { key: "insight", label: "Insight selection" },
   { key: "account", label: "Account" },
 ];
 const panel = "rounded-3xl border border-[#e7e1d6] bg-white p-6";
@@ -101,7 +104,7 @@ export default async function UserProfilePage({
     ? query.section!
     : "overview";
   const activityFilter = section === "activity" && (query.activity === "learn" || query.activity === "checkin") ? query.activity : "all";
-  const [details, stateResult, activityResult, historyResult] =
+  const [details, stateResult, activityResult, historyResult, insightResult] =
     await Promise.all([
       getAdminUserDetails(userId),
       getAdminUserAppState(userId)
@@ -112,6 +115,11 @@ export default async function UserProfilePage({
         .catch(() => ({ data: null, error: true })),
       section === "history"
         ? getAdminUserPerformance(userId, query.week)
+            .then((data) => ({ data, error: false }))
+            .catch(() => ({ data: null, error: true }))
+        : Promise.resolve({ data: null, error: false }),
+      section === "insight"
+        ? getAdminUserInsightSelection(userId)
             .then((data) => ({ data, error: false }))
             .catch(() => ({ data: null, error: true }))
         : Promise.resolve({ data: null, error: false }),
@@ -526,6 +534,7 @@ export default async function UserProfilePage({
             )}
           </section>
         ) : null}
+        {section === "insight" ? <InsightSelectionReport userId={userId} report={insightResult.data} error={insightResult.error} /> : null}
         {section === "account" ? (
           <>
             <section className={panel}>

@@ -1,0 +1,150 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const source = fs.readFileSync('src/lib/api.ts', 'utf8');
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const configured = { API_BASE_URL: 'https://api.test/', ADMIN_API_TOKEN: 'server-admin-token', ADMIN_USER_ID: '999' };
+
+function load({ session = 'real-session', cookieHeader = '', cookiesUnavailable = false, env = configured, fetcher } = {}) {
+  const calls = [];
+  const exports = {};
+  vm.runInNewContext(`${compiled}\nexports.__apiAdmin = apiAdmin;`, {
+    exports, process: { env }, URL, URLSearchParams, Headers, JSON,
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      return fetcher ? fetcher(url, options) : assert.fail('No request expected');
+    },
+    require(name) {
+      assert.equal(name, 'next/headers');
+      return {
+        cookies: async () => {
+          if (cookiesUnavailable) throw new Error('cookie context unavailable');
+          const value = typeof session === 'function' ? session() : session;
+          return { get: key => key === 'hs_session' && value ? { value } : undefined };
+        },
+        headers: async () => new Headers({ cookie: cookieHeader }),
+      };
+    },
+  });
+  return { api: exports, calls };
+}
+
+test('admin requests with no or blank session fail before any admin or identity fetch', async () => {
+  for (const session of ['', ' ', null]) {
+    const h = load({ session });
+    await assert.rejects(h.api.getAdminProfile(), /Sign in/);
+    assert.equal(h.calls.length, 0);
+  }
+});
+
+test('forged, expired, malformed and failing sessions cannot use configured admin identity', async () => {
+  for (const fetcher of [
+    async () => new Response('private expired-session details', { status: 401 }),
+    async () => new Response('private auth-service error', { status: 503 }),
+    async () => { throw new Error('private network credentials'); },
+    async () => new Response('not JSON'),
+    ...[{}, { user: {} }, { user: { id: 0 } }, { user: { id: -1 } }, { user: { id: '77' } }, { user: { id: 1.5 } }].map(payload => async () => Response.json(payload)),
+  ]) {
+    const h = load({ session: 'forged', fetcher });
+    await assert.rejects(h.api.getAdminUserInsightSelection(42), error => {
+      assert.match(error.message, /could not be verified/);
+      assert.doesNotMatch(error.message, /private|credentials|not JSON|999/);
+      return true;
+    });
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].url, 'https://api.test/api/v1/auth/me');
+    assert.deepEqual(Object.entries(h.calls[0].options.headers), [['X-Session-Token', 'forged']]);
+    assert.equal(h.calls[0].options.cache, 'no-store');
+  }
+});
+
+test('authenticated admin identity comes from the verified session rather than configured or cookie IDs', async () => {
+  const h = load({ cookieHeader: 'hs_user_id=999; x-admin-user-id=999', fetcher: async (url, options) => {
+    if (url.endsWith('/auth/me')) {
+      assert.deepEqual(Object.entries(options.headers), [['X-Session-Token', 'real-session']]);
+      return Response.json({ user: { id: 77 } });
+    }
+    assert.equal(url, 'https://api.test/admin/users/42/insight-selection');
+    assert.equal(options.headers.get('X-Admin-User-Id'), '77');
+    assert.equal(options.headers.get('X-Admin-Token'), 'server-admin-token');
+    assert.equal(options.headers.get('X-Session-Token'), null);
+    assert.equal(options.cache, 'no-store');
+    return Response.json({ user_id: 42, selected_concepts: [] });
+  } });
+  assert.deepEqual(await h.api.getAdminUserInsightSelection(42), { user_id: 42, selected_concepts: [] });
+  assert.equal(h.calls.length, 2);
+});
+
+test('valid ordinary members and out-of-club admins remain denied by backend authorization', async () => {
+  for (const identity of [12, 77]) {
+    const h = load({ fetcher: async (url, options) => {
+      if (url.endsWith('/auth/me')) return Response.json({ user: { id: identity } });
+      assert.equal(options.headers.get('X-Admin-User-Id'), String(identity));
+      return new Response(identity === 12 ? 'private member role' : 'private foreign club', { status: 403 });
+    } });
+    await assert.rejects(h.api.getAdminUserInsightSelection(42), error => {
+      assert.equal(error.message, 'Admin access denied.');
+      return true;
+    });
+  }
+});
+
+test('caller-supplied admin headers are replaced with the authenticated identity and cancellation is forwarded', async () => {
+  const controller = new AbortController();
+  const h = load({ fetcher: async (url, options) => {
+    assert.equal(options.signal, controller.signal);
+    if (url.endsWith('/auth/me')) return Response.json({ user: { id: 77 } });
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.get('X-Admin-User-Id'), '77');
+    assert.equal(options.headers.get('X-Admin-Token'), 'server-admin-token');
+    assert.equal(options.headers.get('Content-Type'), 'application/json');
+    return Response.json({ saved: true });
+  } });
+  await h.api.__apiAdmin('/admin/users/42', {
+    method: 'POST', signal: controller.signal,
+    headers: { 'x-admin-user-id': '999', 'X-Admin-Token': 'spoofed-token', 'Content-Type': 'application/json' },
+  });
+});
+
+test('identity validation is request isolated, including overlapping administrator requests', async () => {
+  const sessions = ['session-a', 'session-b'];
+  const pending = new Map();
+  const h = load({ session: () => sessions.shift(), fetcher: async (url, options) => {
+    if (url.endsWith('/auth/me')) return new Promise(resolve => pending.set(options.headers['X-Session-Token'], resolve));
+    return Response.json({ id: options.headers.get('X-Admin-User-Id') });
+  } });
+  const first = h.api.getAdminProfile();
+  const second = h.api.getAdminProfile();
+  for (let attempt = 0; attempt < 10 && pending.size < 2; attempt++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.size, 2);
+  pending.get('session-b')(Response.json({ user: { id: 22 } }));
+  assert.deepEqual(await second, { id: '22' });
+  pending.get('session-a')(Response.json({ user: { id: 11 } }));
+  assert.deepEqual(await first, { id: '11' });
+  assert.equal(h.calls.length, 4);
+});
+
+test('fallback cookie-header lookup still verifies the session and ignores supplied member identity', async () => {
+  const h = load({ cookiesUnavailable: true, cookieHeader: 'hs_user_id=999;hs_session=fallback-session', fetcher: async (url, options) => {
+    if (url.endsWith('/auth/me')) {
+      assert.equal(options.headers['X-Session-Token'], 'fallback-session');
+      return Response.json({ user: { id: 51 } });
+    }
+    assert.equal(options.headers.get('X-Admin-User-Id'), '51');
+    return Response.json({ user: { id: 51 } });
+  } });
+  assert.deepEqual(await h.api.getAdminProfile(), { user: { id: 51 } });
+});
+
+test('missing server configuration fails closed without upstream calls', async () => {
+  for (const env of [{}, { API_BASE_URL: 'https://api.test' }]) {
+    const h = load({ env });
+    await assert.rejects(h.api.getAdminProfile());
+    assert.equal(h.calls.length, 0);
+  }
+});

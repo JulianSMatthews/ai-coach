@@ -20,9 +20,18 @@ async function render(section, failActivity = false, activity = "all", education
       return { events: [{ id: 1, recorded_at: '2026-09-28T09:00:00Z', kind: 'pillar_tracker_update', label: 'Recorded check-in', pillar_key: 'nutrition', for_date: '2026-09-27' }] };
     },
     getAdminUserPerformance: async () => ({ today: '2026-09-28', week: { start: '2026-09-21', end: '2026-09-27' }, pillars: [{ pillar_key: 'nutrition', label: 'Nutrition', tracker_score: 0, completed_days_count: 1 }] }),
+    getAdminUserInsightSelection: async () => {
+      if (failActivity) throw new Error('offline');
+      const concept = { pillar_key: 'reflection', pillar_label: 'Reflection', concept_key: 'self_awareness', label: 'Self Awareness', score: 0,
+        is_historical: true, is_working_on: false, scored_days_count: 1, elapsed_days: 3, evidence_end_date: '2026-09-28', score_rank: 1, suggestion_rank: 1, selection_reason: 'Selected' };
+      return { user_id: 1, generated_at: '2026-09-28T09:00:00Z', week: {start: '2026-09-28', through: '2026-09-28'},
+        selection_rule: 'The six lowest scored concepts below 80 across selected pillars.', review: { reviewed_count: 1 }, selected_concepts: [concept], candidates: [concept],
+        not_selected_pillars: [{pillar_key: 'nutrition', label: 'Nutrition'}], cache: {status: 'stale', generated_at: '2026-09-28T08:00:00Z'} };
+    },
   };
   const mocks = { '@/lib/api': api, 'next/navigation': { notFound: () => { throw new Error('404'); }, redirect: () => {} }, 'next/cache': { revalidatePath: () => {} }, 'next/link': { default: props => React.createElement('a', props) }, '@/components/AdminNav': { default: ({ title }) => React.createElement('h1', null, title) } };
   mocks['./AccountTools'] = { default: load('src/app/admin/users/[userId]/AccountTools.tsx', mocks) };
+  mocks['./InsightSelectionReport'] = { default: load('src/app/admin/users/[userId]/InsightSelectionReport.tsx', mocks) };
   const Page = load('src/app/admin/users/[userId]/page.tsx', mocks);
   return renderToStaticMarkup(await Page({ params: Promise.resolve({ userId: '1' }), searchParams: Promise.resolve({ section, activity }) }));
 }
@@ -85,4 +94,28 @@ test('learning shows programme completion and saved quiz counts', async () => {
   assert.match(html, /3 of 5 questions correct/);
   assert.match(html, /4 answered · 1 unanswered/);
   assert.match(html, /Lessons in this programme/);
+});
+
+test('insight report exposes the full ranked review, earlier zero score and a local download', async () => {
+  const html = await render('insight');
+  assert.match(html, /aria-label="Insight selection report"/);
+  assert.match(html, /Full concept review/);
+  assert.match(html, /Earlier question/);
+  assert.match(html, /0\/100/);
+  assert.match(html, /1 of 3/);
+  assert.match(html, /Selected/);
+  assert.match(html, /Not selected: Nutrition/);
+  assert.match(html, /saved selection is out of date/);
+  assert.match(html, /action="\/admin\/users\/1"/);
+  assert.match(html, /name="section" value="insight"/);
+  assert.match(html, /download="insight-selection-1-2026-09-28.json"/);
+  assert.match(html, /href="data:application\/json/);
+  assert.doesNotMatch(html, /secret-hash/);
+});
+
+test('insight report failure is explicit and offers rerun without a false selection report', async () => {
+  const html = await render('insight', true);
+  assert.match(html, /Insight selection report could not be loaded/);
+  assert.match(html, /Run report/);
+  assert.doesNotMatch(html, /Full concept review|Download JSON/);
 });

@@ -142,7 +142,7 @@ export async function requestConceptGuidance(
     payload.concept_key !== selection.conceptKey ||
     payload.week_start !== selection.weekStart ||
     payload.through !== selection.through ||
-    ![payload.insight, payload.action, payload.reflection].every((value) => typeof value === "string" && value.trim())
+    typeof payload.action !== "string" || !payload.action.trim()
   ) {
     throw new Error("Your check-ins may have changed. Go back and refresh your progress before trying again.");
   }

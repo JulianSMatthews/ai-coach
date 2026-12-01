@@ -38,7 +38,7 @@ function sample() {
   };
 }
 
-function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.pillarKey, concept_key: body.conceptKey, week_start: '2026-11-16', through: '2026-11-18', insight: `HIDDEN INSIGHT for ${body.conceptKey}`, action: `Step for ${body.conceptKey}`, reflection: `Reflect on ${body.conceptKey}?` }), progressData = sample(), initialProps = {}) {
+function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.pillarKey, concept_key: body.conceptKey, week_start: '2026-11-16', through: '2026-11-18', action: `Step for ${body.conceptKey}` }), progressData = sample(), initialProps = {}) {
   let slots = [], cursor = 0, effects = [], dirty = true, tree, unmounted = false;
   let props = { userId: '42', onBack() {}, onEditGoals() {}, ...initialProps };
   const calls = [], frames = [], focused = [];
@@ -263,7 +263,7 @@ test('changing the requested pillar cancels coaching before showing the new conc
   await h.update({ initialPillarKey: 'resilience' });
   assert.equal(pending.options.signal.aborted, true);
   assert.ok(h.buttons().includes('Adaptability: Not scored. View check-ins'));
-  pending.resolve({ source: 'ai', pillar_key: 'purpose', concept_key: 'contribution_connection', week_start: '2026-11-16', through: '2026-11-18', insight: 'Old insight', action: 'OLD GUIDANCE', reflection: 'Old reflection?' });
+  pending.resolve({ source: 'ai', pillar_key: 'purpose', concept_key: 'contribution_connection', week_start: '2026-11-16', through: '2026-11-18', action: 'OLD GUIDANCE' });
   await h.flush();
   assert.doesNotMatch(h.text(), /OLD GUIDANCE|Preparing guidance/);
   assert.equal(h.calls.filter(call => call.options.method === 'POST').length, 1);
@@ -308,7 +308,7 @@ test('back aborts pending guidance and an ignored late response cannot replace a
   await h.click('Back to concepts');
   assert.equal(pending[0].options.signal.aborted, true);
   await h.click('Values:');
-  const payload = (item, marker) => ({ source: 'ai', pillar_key: item.body.pillarKey, concept_key: item.body.conceptKey, week_start: '2026-11-16', through: '2026-11-18', insight: `HIDDEN INSIGHT ${marker}`, action: `${marker} step`, reflection: `${marker} reflection?` });
+  const payload = (item, marker) => ({ source: 'ai', pillar_key: item.body.pillarKey, concept_key: item.body.conceptKey, week_start: '2026-11-16', through: '2026-11-18', action: `${marker} step` });
   pending[1].resolve(payload(pending[1], 'NEW GUIDANCE')); await h.flush();
   pending[0].resolve(payload(pending[0], 'OLD GUIDANCE')); await h.flush();
   assert.match(h.text(), /NEW GUIDANCE/); assert.doesNotMatch(h.text(), /OLD GUIDANCE/);

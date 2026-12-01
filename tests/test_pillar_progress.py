@@ -30,9 +30,7 @@ class PillarProgressTests(unittest.TestCase):
         self.enterContext(patch.object(tracker, 'tracker_concepts_for_pillar', side_effect=lambda pillar, **_kw: tracker.PILLAR_TRACKER_CONFIG[pillar]))
         self.enterContext(patch.object(tracker, '_resolve_pillar_targets_for_user', side_effect=self.targets))
         self.generate = self.enterContext(patch.object(progress, 'run_llm_prompt', return_value=json.dumps({
-            'insight': 'You recorded a moment of connection.',
             'action': 'Choose one small way to help someone today.',
-            'reflection': 'What made that moment possible?',
         })))
         self.cache = {}
         self.enterContext(patch.object(progress, '_read_cache', side_effect=lambda user, key: self.cache.get((user, key), {})))
@@ -169,6 +167,11 @@ class PillarProgressTests(unittest.TestCase):
         self.assertNotIn('values_alignment', prompt)
         self.assertEqual(first['source'], 'ai')
         self.assertFalse(first['cached'])
+        self.assertEqual(first['action'], 'Choose one small way to help someone today.')
+        self.assertNotIn('insight', first)
+        self.assertNotIn('reflection', first)
+        self.assertIn('exactly one non-empty string field: action', prompt)
+        self.assertIn('Do not generate an insight, analysis, explanation, reflection question', prompt)
         self.assertTrue(progress.get_concept_coaching(1, 'purpose', 'contribution_connection')['cached'])
         self.assertEqual(self.generate.call_count, 1)
         # Changing an unrelated question must not regenerate selected guidance.
@@ -185,9 +188,46 @@ class PillarProgressTests(unittest.TestCase):
         progress.get_concept_coaching(1, 'purpose', 'contribution_connection')
         self.target_override = {'success_value': 0.5}
         self.assertFalse(progress.get_concept_coaching(1, 'purpose', 'contribution_connection')['cached'])
-        with patch.object(progress, '_PROMPT_VERSION', 2):
+        with patch.object(progress, '_PROMPT_VERSION', progress._PROMPT_VERSION + 1):
             self.assertFalse(progress.get_concept_coaching(1, 'purpose', 'contribution_connection')['cached'])
         self.assertEqual(self.generate.call_count, 3)
+
+    def test_legacy_or_invalid_cached_guidance_is_replaced_with_action_only(self):
+        self.rows['purpose'] = {self.today: self.day()}
+        first = progress.get_concept_coaching(1, 'purpose', 'contribution_connection')
+        key = (1, progress._cache_key('purpose', 'contribution_connection'))
+        for mutate in (
+            lambda cache: cache.pop('prompt_version'),
+            lambda cache: cache.update(prompt_version=1),
+            lambda cache: cache['result'].update(insight='Unused analysis', reflection='Unused question?'),
+            lambda cache: cache['result'].update(action=' '),
+            lambda cache: cache['result'].update(concept_key='different_question'),
+        ):
+            with self.subTest(mutate=mutate):
+                mutate(self.cache[key])
+                result = progress.get_concept_coaching(1, 'purpose', 'contribution_connection')
+                self.assertFalse(result['cached'])
+                self.assertEqual(result['action'], first['action'])
+                self.assertNotIn('insight', result)
+                self.assertNotIn('reflection', result)
+                self.assertNotIn('insight', self.cache[key]['result'])
+                self.assertNotIn('reflection', self.cache[key]['result'])
+        self.assertEqual(self.generate.call_count, 6)
+
+    def test_prompt_keeps_evidence_and_optional_habit_constraints_for_the_single_step(self):
+        prompt = progress._coaching_prompt({'concept': {'concept_key': 'creatine'}})
+        for constraint in (
+            'Use only supplied facts',
+            'Missing answers are unknown, not No',
+            'not-applicable answers are neutral',
+            'do not invent a pattern or a cause',
+            'never claim exercise was completed',
+            'Do not prescribe supplements, supplement doses',
+            'never suggest starting one just to raise a score',
+            'Do not recommend a higher target',
+        ):
+            with self.subTest(constraint=constraint):
+                self.assertIn(constraint, prompt)
 
     def test_missing_and_all_neutral_answers_do_not_generate_coaching(self):
         with self.assertRaisesRegex(ValueError, 'applicable check-in'):
@@ -206,7 +246,13 @@ class PillarProgressTests(unittest.TestCase):
 
     def test_empty_or_malformed_ai_response_is_an_error_and_is_not_cached(self):
         self.rows['purpose'] = {self.today: self.day()}
-        for raw in ['', 'not json', '{}', '[]', '{"insight":"a","action":"b","reflection":null}']:
+        for raw in [
+            '', 'not json', '{}', '[]', 'null',
+            '{"action":null}', '{"action":4}', '{"action":"  "}',
+            '{"insight":"a","action":"b","reflection":"c"}',
+            json.dumps({'action': 'word ' * 81}),
+            json.dumps({'action': 'a' * 801}),
+        ]:
             with self.subTest(raw=raw), self.assertRaises(progress.CoachingUnavailableError):
                 self.generate.return_value = raw
                 progress.get_concept_coaching(1, 'purpose', 'contribution_connection')

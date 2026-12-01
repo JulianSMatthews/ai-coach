@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import and_, desc, or_, select
@@ -12,13 +12,14 @@ from .models import ContentLibraryItem, UserPreference
 from .okr import _normalize_concept_key
 from .pillar_tracker import tracker_today
 from .pillar_progress import get_pillar_progress
-from .pillar_config import ACTIVE_PILLAR_KEYS, pillar_label
+from .pillar_config import pillar_label
 
-_PILLAR_ORDER = ACTIVE_PILLAR_KEYS
+_PILLAR_ORDER = ("reflection", "purpose", "resilience", "recovery", "nutrition", "training")
 _INTRO_SOURCE_TYPES = ("app_intro", "assessment_intro")
 _INSIGHT_CACHE_KEY = "coach_home_insight_cache"
-_INSIGHT_REVIEW_VERSION = 8
+_INSIGHT_REVIEW_VERSION = 9
 _INSIGHT_FOCUS_LIMIT = 6
+_WORKING_ON_PREF_PREFIX = "insight_working_on:"
 
 
 def _safe_int(value: Any) -> int | None:
@@ -81,6 +82,7 @@ def _concept_candidate(
         "pillar_score": _safe_int(pillar_row.get("score")),
         "concept_key": str(concept_row.get("concept_key") or "").strip().lower(),
         "concept_label": str(concept_row.get("label") or "").strip(),
+        "is_historical": bool(concept_row.get("is_historical")),
         "current_score": score,
         "not_applicable": not_applicable,
         "has_record": bool(evidence_dates),
@@ -88,6 +90,10 @@ def _concept_candidate(
         "signal": "needs_support" if status == "off_track" else status,
         "anchor_date": anchor.isoformat(),
         "evidence_dates": evidence_dates,
+        "evidence_end_date": max(evidence_dates) if evidence_dates else None,
+        "answered_days_count": int(concept_row.get("answered_days_count") or 0),
+        "scored_days_count": int(concept_row.get("scored_days_count") or 0),
+        "elapsed_days": int(concept_row.get("elapsed_days") or 0),
         "target_label": str(concept_row.get("target_label") or "").strip() or None,
     }
 
@@ -100,25 +106,38 @@ def _review_concepts(user_id: int, anchor: date | None = None) -> tuple[list[dic
         for pillar in progress.get("pillars") or []
         if isinstance(pillar, dict)
         for concept in pillar.get("concepts") or []
-        if isinstance(concept, dict) and not concept.get("is_historical")
+        if isinstance(concept, dict)
+        and (not concept.get("is_historical") or _safe_int(concept.get("score")) is not None)
     ]
+    working_on = _working_on_concept_keys(int(user_id))
+    for candidate in candidates:
+        candidate["is_working_on"] = _concept_identity(candidate) in working_on
     return candidates, progress
+
+
+def _concept_identity(row: dict[str, Any]) -> str:
+    return f"{row.get('pillar_key')}:{row.get('concept_key')}"
+
+
+def _concept_rank(row: dict[str, Any]) -> tuple:
+    return (
+        row.get("current_score") if row.get("current_score") is not None else 999,
+        _pillar_rank(str(row.get("pillar_key") or "")),
+        str(row.get("pillar_key") or ""),
+        str(row.get("concept_label") or ""),
+        str(row.get("concept_key") or ""),
+    )
 
 
 def _rank_off_track_concepts(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(
-        [row for row in candidates if row.get("status") == "off_track"],
-        key=lambda row: (
-            row.get("current_score") if row.get("current_score") is not None else 999,
-            _pillar_rank(str(row.get("pillar_key") or "")),
-            str(row.get("concept_label") or ""),
-            str(row.get("concept_key") or ""),
-        ),
+        [row for row in candidates if row.get("status") == "off_track" and not row.get("is_working_on")],
+        key=_concept_rank,
     )
 
 
 def _lowest_scoring_concepts(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Select the six lowest current off-track scores across all pillars."""
+    """Select the six lowest current scores not already being worked on."""
     return _rank_off_track_concepts(candidates)[:_INSIGHT_FOCUS_LIMIT]
 
 
@@ -304,22 +323,8 @@ def _build_insight_result(
     selected = next((item for item in off_track if item.get("concept_key") == preferred), None)
     if selected is None:
         selected = off_track[0] if off_track else None
-    available = []
-    for item in off_track:
-        pillar_key = str(item.get("pillar_key") or "")
-        label = str(item.get("concept_label") or item.get("concept_key") or "This concept").strip()
-        available.append({
-            "pillar_key": pillar_key,
-            "pillar_label": item.get("pillar_label") or pillar_label(pillar_key),
-            "concept_key": item.get("concept_key"),
-            "label": label,
-            "is_selected": item is selected,
-            "status": "off_track",
-            "signal": item.get("signal"),
-            "anchor_date": item.get("anchor_date"),
-            "score": item.get("current_score"),
-            "target_label": item.get("target_label"),
-        })
+    available = [_concept_payload(item, selected=item is selected) for item in off_track]
+    working_on = [_concept_payload(item) for item in sorted(candidates, key=_concept_rank) if item.get("is_working_on")]
     selected_payload = next((item for item in available if item["is_selected"]), {})
     return {
         "user_id": int(user_id),
@@ -335,6 +340,7 @@ def _build_insight_result(
             "reviewed_count": len(candidates),
             "off_track_count": counts["off_track"],
             "focus_count": len(available),
+            "working_on_count": len(working_on),
             "on_track_count": counts["on_track"],
             "unlogged_count": counts["unlogged"],
             "not_applicable_count": counts["not_applicable"],
@@ -342,6 +348,29 @@ def _build_insight_result(
             "evidence_end_date": max(evidence_dates) if evidence_dates else None,
         },
         "available_concepts": available,
+        "working_on_concepts": working_on,
+    }
+
+
+def _concept_payload(item: dict[str, Any], *, selected: bool = False) -> dict[str, Any]:
+    pillar_key = str(item.get("pillar_key") or "")
+    return {
+        "pillar_key": pillar_key,
+        "pillar_label": item.get("pillar_label") or pillar_label(pillar_key),
+        "concept_key": item.get("concept_key"),
+        "label": str(item.get("concept_label") or item.get("concept_key") or "This concept").strip(),
+        "is_selected": selected,
+        "is_working_on": bool(item.get("is_working_on")),
+        "is_historical": bool(item.get("is_historical")),
+        "status": item.get("status"),
+        "signal": item.get("signal"),
+        "anchor_date": item.get("anchor_date"),
+        "score": item.get("current_score"),
+        "target_label": item.get("target_label"),
+        "answered_days_count": item.get("answered_days_count", 0),
+        "scored_days_count": item.get("scored_days_count", 0),
+        "elapsed_days": item.get("elapsed_days", 0),
+        "evidence_end_date": item.get("evidence_end_date"),
     }
 
 
@@ -386,6 +415,73 @@ def _set_json_pref(user_id: int, key: str, payload: dict[str, Any]) -> None:
         s.commit()
 
 
+def _working_on_concept_keys(user_id: int) -> set[str]:
+    return {
+        _concept_identity(payload)
+        for payload in _read_working_on_preferences(int(user_id))
+        if payload.get("working_on") is True and payload.get("pillar_key") and payload.get("concept_key")
+    }
+
+
+def _read_working_on_preferences(user_id: int) -> list[dict[str, Any]]:
+    with SessionLocal() as session:
+        rows = session.query(UserPreference).filter(
+            UserPreference.user_id == int(user_id),
+            UserPreference.key.startswith(_WORKING_ON_PREF_PREFIX, autoescape=True),
+        ).all()
+        result = []
+        for row in rows:
+            try:
+                payload = json.loads(row.value or "{}")
+            except (ValueError, TypeError):
+                continue
+            if isinstance(payload, dict):
+                result.append(payload)
+        return result
+
+
+def _working_on_pref_key(pillar_key: str, concept_key: str) -> str:
+    identity = f"{pillar_key}:{concept_key}"
+    return _WORKING_ON_PREF_PREFIX + hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
+def _write_working_on_preference(user_id: int, pillar_key: str, concept_key: str, working_on: bool) -> None:
+    """Atomic per-concept writes preserve other tabs' independent focus choices."""
+    from sqlalchemy.dialects.postgresql import insert as postgres_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    key = _working_on_pref_key(pillar_key, concept_key)
+    raw = json.dumps({"pillar_key": pillar_key, "concept_key": concept_key, "working_on": working_on}, sort_keys=True)
+    updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    with SessionLocal() as session:
+        insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else postgres_insert
+        statement = insert(UserPreference).values(user_id=int(user_id), key=key, value=raw, updated_at=updated_at)
+        statement = statement.on_conflict_do_update(
+            index_elements=[UserPreference.user_id, UserPreference.key],
+            set_={"value": raw, "updated_at": updated_at},
+        )
+        session.execute(statement)
+        session.commit()
+
+
+def set_concept_working_on(user_id: int, pillar_key: str, concept_key: str, working_on: bool) -> dict[str, Any]:
+    """Save a member's focus without generating advice or changing their scores."""
+    if not isinstance(working_on, bool):
+        raise ValueError("working_on must be true or false.")
+    pillar_key = str(pillar_key or "").strip().lower()
+    concept_key = str(concept_key or "").strip().lower()
+    candidates, _ = _review_concepts(int(user_id))
+    identity = f"{pillar_key}:{concept_key}"
+    selected = next((item for item in candidates if _concept_identity(item) == identity), None)
+    if selected is None:
+        raise ValueError("Choose a current concept from one of your selected pillars.")
+    _write_working_on_preference(int(user_id), pillar_key, concept_key, working_on)
+    keys = _working_on_concept_keys(int(user_id))
+    for candidate in candidates:
+        candidate["is_working_on"] = _concept_identity(candidate) in keys
+    return _build_insight_result(int(user_id), candidates)
+
+
 def _review_cache_signature(candidates: list[dict[str, Any]], summary: dict[str, Any]) -> tuple[str, str]:
     plan_date = tracker_today().isoformat()
     payload = json.dumps(
@@ -427,9 +523,35 @@ def cache_coach_insight(
             "review_version": _INSIGHT_REVIEW_VERSION,
             "context_hash": resolved_hash,
             "plan_date": resolved_plan_date,
-            "generated_at": datetime.utcnow().replace(microsecond=0).isoformat(),
+            "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             "result": result,
         },
+    )
+
+
+def _cached_selection_matches(result: dict[str, Any], candidates: list[dict[str, Any]], user_id: int) -> bool:
+    """A valid context hash must never preserve an older or truncated ranking."""
+    ranked = _lowest_scoring_concepts(candidates)
+    expected = [_concept_payload(item, selected=index == 0) for index, item in enumerate(ranked)]
+    working_on = [_concept_payload(item) for item in sorted(candidates, key=_concept_rank) if item.get("is_working_on")]
+    review = result.get("review") or {}
+    if not isinstance(review, dict):
+        return False
+    selected = expected[0] if expected else {}
+    counts = {
+        status: sum(item.get("status") == status for item in candidates)
+        for status in ("off_track", "on_track", "unlogged", "not_applicable")
+    }
+    return (
+        result.get("user_id") == int(user_id)
+        and result.get("available_concepts") == expected
+        and result.get("working_on_concepts") == working_on
+        and review.get("focus_count") == len(expected)
+        and review.get("working_on_count") == len(working_on)
+        and review.get("reviewed_count") == len(candidates)
+        and all(review.get(f"{status}_count") == count for status, count in counts.items())
+        and all(result.get(field) == selected.get(field) for field in ("pillar_key", "pillar_label", "concept_key"))
+        and result.get("concept_label") == selected.get("label")
     )
 
 
@@ -451,6 +573,7 @@ def get_or_generate_cached_coach_insight(
             and str(cached.get("context_hash") or "").strip() == context_hash
             and str(cached.get("plan_date") or "").strip() == plan_date
             and isinstance(cached.get("result"), dict)
+            and _cached_selection_matches(cached["result"], candidates, int(user_id))
         ):
             return dict(cached.get("result") or {})
     result = _build_insight_result(int(user_id), candidates, anchor=anchor, concept_key=concept_key)
@@ -461,3 +584,49 @@ def get_or_generate_cached_coach_insight(
         plan_date=plan_date,
     )
     return result
+
+
+def get_insight_selection_report(user_id: int) -> dict[str, Any]:
+    """Read the exact current selection pool without AI, cache writes or activity."""
+    candidates, progress = _review_concepts(int(user_id))
+    selection = _build_insight_result(int(user_id), candidates)
+    selected_keys = {_concept_identity(item) for item in selection["available_concepts"]}
+    scored = sorted((item for item in candidates if item.get("current_score") is not None), key=_concept_rank)
+    score_ranks = {_concept_identity(item): index + 1 for index, item in enumerate(scored)}
+    suggestion_ranks = {_concept_identity(item): index + 1 for index, item in enumerate(_rank_off_track_concepts(candidates))}
+    rows = []
+    for item in sorted(candidates, key=_concept_rank):
+        identity = _concept_identity(item)
+        eligible = item.get("status") == "off_track" and not item.get("is_working_on")
+        reason = (
+            "Working on" if item.get("is_working_on") else
+            "Selected" if identity in selected_keys else
+            "Outside lowest six" if eligible else
+            "On track" if item.get("status") == "on_track" else
+            "Not applicable" if item.get("status") == "not_applicable" else "Not scored"
+        )
+        rows.append({**_concept_payload(item, selected=identity in selected_keys),
+                     "score_rank": score_ranks.get(identity), "suggestion_rank": suggestion_ranks.get(identity),
+                     "eligible_for_suggestion": eligible, "selection_reason": reason})
+    cached = _get_json_pref(int(user_id), _INSIGHT_CACHE_KEY) or {}
+    context_hash, plan_date = _review_cache_signature(candidates, progress)
+    cached_result = cached.get("result")
+    cache_matches = bool(
+        cached.get("review_version") == _INSIGHT_REVIEW_VERSION
+        and cached.get("context_hash") == context_hash and cached.get("plan_date") == plan_date
+        and isinstance(cached_result, dict) and _cached_selection_matches(cached_result, candidates, int(user_id))
+    )
+    active_pillars = {str(item.get("pillar_key") or "") for item in progress.get("pillars") or []}
+    return {
+        "user_id": int(user_id),
+        "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "week": {"start": selection["review"]["week_start_date"], "through": selection["review"]["through_date"]},
+        "selection_rule": "The six lowest scored concepts below 80 across selected pillars, excluding concepts marked Working on. Scored earlier questions are included; missing and not-applicable answers are excluded.",
+        "review": selection["review"],
+        "selected_concepts": selection["available_concepts"],
+        "working_on_concepts": selection["working_on_concepts"],
+        "candidates": rows,
+        "not_selected_pillars": [{"pillar_key": key, "label": pillar_label(key)} for key in _PILLAR_ORDER if key not in active_pillars],
+        "cache": {"status": "current" if cache_matches else "stale" if cached else "missing",
+                  "matches_current_selection": cache_matches, "generated_at": cached.get("generated_at")},
+    }

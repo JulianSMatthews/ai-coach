@@ -10,10 +10,11 @@ type ConceptGuidanceCardProps = {
   headingRef?: Ref<HTMLHeadingElement>;
   loading?: boolean;
   slide?: boolean;
+  footer?: ReactNode;
   children: ReactNode;
 };
 
-export default function ConceptGuidanceCard({ pillarKey, pillarLabel, conceptLabel, ariaLabel, headingRef, loading = false, slide = false, children }: ConceptGuidanceCardProps) {
+export default function ConceptGuidanceCard({ pillarKey, pillarLabel, conceptLabel, ariaLabel, headingRef, loading = false, slide = false, footer, children }: ConceptGuidanceCardProps) {
   const palette = getPillarPalette(pillarKey);
   return (
     <article className="flex min-h-0 min-w-0 w-full shrink-0 snap-center snap-always flex-col rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6" aria-label={ariaLabel} aria-roledescription={slide ? "slide" : undefined}>
@@ -29,6 +30,7 @@ export default function ConceptGuidanceCard({ pillarKey, pillarLabel, conceptLab
       <div className="coach-scrollbar mt-5 min-h-0 flex-1 overflow-y-auto overscroll-y-contain rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2" role="region" aria-label={`${conceptLabel} guidance`} tabIndex={0} aria-live="polite" aria-busy={loading}>
         {children}
       </div>
+      {footer ? <div className="mt-3 shrink-0 border-t border-[var(--border)] pt-3">{footer}</div> : null}
     </article>
   );
 }

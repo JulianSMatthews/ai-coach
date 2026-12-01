@@ -32,6 +32,7 @@ class WeeklyInsightEntriesTests(unittest.TestCase):
         self.enterContext(patch.object(tracker, "tracker_concepts_for_pillar", side_effect=lambda pillar, **_kwargs: tracker.PILLAR_TRACKER_CONFIG[pillar]))
         self.enterContext(patch.object(tracker, "_resolve_pillar_targets_for_user", side_effect=self.targets))
         self.enterContext(patch.object(insight, "_load_library_rows", side_effect=AssertionError("Selection must not read library advice")))
+        self.enterContext(patch.object(insight, "_read_working_on_preferences", return_value=[]))
         self.enterContext(patch.object(progress, "run_llm_prompt", side_effect=AssertionError("Selection must precede AI generation")))
 
     def targets(self, _user, pillar, concepts):
@@ -169,6 +170,22 @@ class WeeklyInsightEntriesTests(unittest.TestCase):
         weekly = progress.get_pillar_progress(1)
         concept = next(row for row in weekly["pillars"][0]["concepts"] if row["concept_key"] == item["concept_key"])
         self.assertEqual(item["score"], concept["score"])
+
+    def test_low_scored_earlier_question_visible_in_progress_is_not_missing_from_insight(self):
+        monday = tracker.start_of_week(self.today)
+        self.save("self_awareness", monday, 0, version=1)
+        self.save("emotional_awareness", self.today, 3, version=2)
+        weekly = progress.get_pillar_progress(1)
+        earlier = next(row for row in weekly["pillars"][0]["concepts"] if row["concept_key"] == "self_awareness")
+        self.assertTrue(earlier["is_historical"])
+        self.assertEqual(earlier["score"], 0)
+        result = insight.get_coach_insight(1)
+        selected = result["available_concepts"][0]
+        self.assertEqual(selected["concept_key"], "self_awareness")
+        self.assertEqual(selected["score"], earlier["score"])
+        self.assertTrue(selected["is_historical"])
+        self.assertEqual(selected["scored_days_count"], 1)
+        self.assertEqual(selected["evidence_end_date"], monday.isoformat())
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app import coach_insight as insight
@@ -24,6 +24,13 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.prefs = {}
         self.enterContext(patch.object(insight, "_get_json_pref", side_effect=lambda user, key: copy.deepcopy(self.prefs.get((user, key)))))
         self.enterContext(patch.object(insight, "_set_json_pref", side_effect=lambda user, key, payload: self.prefs.update({(user, key): copy.deepcopy(payload)})))
+        self.enterContext(patch.object(insight, "_read_working_on_preferences", side_effect=lambda user: [
+            copy.deepcopy(payload) for (owner, key), payload in self.prefs.items()
+            if owner == user and key.startswith(insight._WORKING_ON_PREF_PREFIX)
+        ]))
+        self.write_working_on = self.enterContext(patch.object(insight, "_write_working_on_preference", side_effect=lambda user, pillar, concept, working: self.prefs.update({
+            (user, insight._working_on_pref_key(pillar, concept)): {"pillar_key": pillar, "concept_key": concept, "working_on": working}
+        })))
 
     def progress_payload(self, _user, *, anchor=None):
         through = anchor or self.today
@@ -38,6 +45,7 @@ class CoachInsightReviewTests(unittest.TestCase):
             "score": score if logged and not neutral else None,
             "target_met": target_met,
             "target_label": "Your agreed target",
+            "answered_days_count": int(logged), "scored_days_count": int(logged and not neutral), "elapsed_days": 3,
             "not_applicable_days_count": int(neutral),
             "is_historical": historical,
             "days": [{"date": day.isoformat(), "value_label": "A little" if logged else None,
@@ -66,7 +74,7 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(item["anchor_date"], self.today.isoformat())
         self.assertEqual(result["review"], {
             "status": "off_track", "week_start_date": "2026-11-16", "through_date": "2026-11-18",
-            "reviewed_count": 4, "off_track_count": 1, "focus_count": 1, "on_track_count": 1,
+            "reviewed_count": 4, "off_track_count": 1, "focus_count": 1, "working_on_count": 0, "on_track_count": 1,
             "unlogged_count": 1, "not_applicable_count": 1,
             "evidence_start_date": self.today.isoformat(), "evidence_end_date": self.today.isoformat(),
         })
@@ -96,15 +104,38 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.add_pillar("resilience", [self.concept("adaptability", neutral=True), self.concept("emotional_regulation", logged=False)])
         result = self.result()
         self.assertEqual([(item["pillar_key"], item["concept_key"], item["score"]) for item in result["available_concepts"]], [
+            ("purpose", "retired", 0),
             ("reflection", "emotional_awareness", 10), ("purpose", "meaning_fulfilment", 20),
             ("purpose", "values_alignment", 35), ("reflection", "mindfulness_presence", 60),
         ])
-        self.assertEqual(result["review"]["reviewed_count"], 7)
-        self.assertEqual(result["review"]["off_track_count"], 4)
-        self.assertEqual(result["review"]["focus_count"], 4)
+        self.assertEqual(result["review"]["reviewed_count"], 8)
+        self.assertEqual(result["review"]["off_track_count"], 5)
+        self.assertEqual(result["review"]["focus_count"], 5)
         self.assertEqual(result["review"]["on_track_count"], 1)
         self.assertEqual(result["review"]["not_applicable_count"], 1)
         self.assertEqual(result["review"]["unlogged_count"], 1)
+
+    def test_global_ranking_interleaves_all_active_pillars_before_taking_six(self):
+        fixtures = [
+            ("training", [("strength_training", 75), ("cardio_frequency", 0)]),
+            ("nutrition", [("hydration", 45), ("protein_intake", 10)]),
+            ("recovery", [("sleep_duration", 35), ("sleep_quality", 20)]),
+            ("purpose", [("values_alignment", 70), ("meaning_fulfilment", 5)]),
+            ("reflection", [("emotional_awareness", 15), ("mindfulness_presence", 30)]),
+            ("resilience", [("adaptability", 25), ("positive_connection", 55)]),
+        ]
+        expected = [
+            ("training", "cardio_frequency", 0), ("purpose", "meaning_fulfilment", 5),
+            ("nutrition", "protein_intake", 10), ("reflection", "emotional_awareness", 15),
+            ("recovery", "sleep_quality", 20), ("resilience", "adaptability", 25),
+        ]
+        for roster in (fixtures, list(reversed(fixtures))):
+            self.pillars.clear()
+            for pillar, concepts in roster:
+                self.add_pillar(pillar, [self.concept(key, score=score) for key, score in reversed(concepts)])
+            result = self.result()
+            self.assertEqual([(row["pillar_key"], row["concept_key"], row["score"]) for row in result["available_concepts"]], expected)
+            self.assertEqual(result["review"]["off_track_count"], 12)
 
     def test_equal_scores_use_stable_pillar_label_then_key_order_at_sixth_place(self):
         tied = [self.concept(f"tie_{letter}", score=20) for letter in "gfedcba"]
@@ -135,10 +166,10 @@ class CoachInsightReviewTests(unittest.TestCase):
                 self.assertEqual([item["concept_key"] for item in available], [f"purpose_item_{i}" for i in range(6)])
                 self.assertEqual(selected["concept_key"], expected)
 
-    def test_unlogged_neutral_retired_or_on_track_preference_cannot_replace_a_focus(self):
+    def test_unlogged_neutral_unscored_historical_or_on_track_preference_cannot_replace_a_focus(self):
         self.add_pillar("resilience", [
             self.concept("emotional_regulation", score=10), self.concept("support_connection", logged=False),
-            self.concept("adaptability", neutral=True), self.concept("retired", score=0, historical=True),
+            self.concept("adaptability", neutral=True), self.concept("retired", logged=False, historical=True),
             self.concept("on_track", score=80),
         ])
         for preferred in ("support_connection", "adaptability", "retired", "on_track", "unknown"):
@@ -153,6 +184,7 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(set(result["available_concepts"][0]), {
             "pillar_key", "pillar_label", "concept_key", "label", "is_selected", "status",
             "signal", "anchor_date", "score", "target_label",
+            "is_working_on", "is_historical", "answered_days_count", "scored_days_count", "elapsed_days", "evidence_end_date",
         })
         for field in ("content", "matched_by", "guidance", "reflection", "reason", "latest_value"):
             self.assertNotIn(field, result)
@@ -195,12 +227,18 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(result["review"]["unlogged_count"], 1)
         self.assertEqual(result["available_concepts"], [])
 
-    def test_retired_concepts_do_not_count_as_current(self):
-        self.add_pillar("purpose", [self.concept("retired", score=0, historical=True), self.concept("values_alignment", score=100)])
+    def test_scored_historical_concepts_use_the_same_lowest_score_pool_as_progress(self):
+        self.add_pillar("purpose", [self.concept("retired", score=0, historical=True),
+                                    self.concept("old_unlogged", logged=False, historical=True),
+                                    self.concept("values_alignment", score=100)])
         result = self.result()
-        self.assertEqual(result["review"]["reviewed_count"], 1)
-        self.assertEqual(result["review"]["status"], "on_track")
-        self.assertEqual(result["available_concepts"], [])
+        self.assertEqual(result["review"]["reviewed_count"], 2)
+        self.assertEqual(result["review"]["status"], "off_track")
+        self.assertEqual([row["concept_key"] for row in result["available_concepts"]], ["retired"])
+        self.assertTrue(result["available_concepts"][0]["is_historical"])
+        updated = insight.set_concept_working_on(1, "purpose", "retired", True)
+        self.assertEqual(updated["available_concepts"], [])
+        self.assertTrue(updated["working_on_concepts"][0]["is_historical"])
 
     def test_future_anchor_is_capped_at_today_and_historical_anchor_is_forwarded(self):
         self.result(anchor=self.today + timedelta(days=10))
@@ -254,6 +292,70 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.ai.assert_not_called()
         self.coaching.assert_not_called()
         self.library.assert_not_called()
+
+    def test_same_version_cache_cannot_preserve_an_incomplete_or_wrongly_ordered_selection(self):
+        self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 10) for i in range(8)])
+        original = insight.get_or_generate_cached_coach_insight(1)
+        for corrupt in (lambda rows: rows.reverse(), lambda rows: rows.pop()):
+            cached = self.prefs[(1, insight._INSIGHT_CACHE_KEY)]
+            corrupt(cached["result"]["available_concepts"])
+            self.assertEqual(insight.get_or_generate_cached_coach_insight(1), original)
+
+    def test_working_on_replenishes_suggestions_and_undo_restores_rank_without_generating_ai(self):
+        self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 10) for i in range(8)])
+        original = insight.get_or_generate_cached_coach_insight(1)
+        updated = insight.set_concept_working_on(1, "purpose", "purpose_item_0", True)
+        self.assertEqual([row["concept_key"] for row in updated["available_concepts"]], [f"purpose_item_{i}" for i in range(1, 7)])
+        self.assertEqual([row["concept_key"] for row in updated["working_on_concepts"]], ["purpose_item_0"])
+        self.assertTrue(updated["working_on_concepts"][0]["is_working_on"])
+        self.assertEqual(updated["review"]["working_on_count"], 1)
+        self.assertEqual(updated["review"]["off_track_count"], original["review"]["off_track_count"])
+        self.assertEqual(insight.get_or_generate_cached_coach_insight(1), updated)
+        self.assertEqual(insight.set_concept_working_on(1, "purpose", "purpose_item_0", False), original)
+        self.ai.assert_not_called()
+        self.coaching.assert_not_called()
+        self.library.assert_not_called()
+
+    def test_working_on_remains_visible_on_track_or_without_new_week_data(self):
+        concept = self.concept("values_alignment", score=0)
+        self.add_pillar("purpose", [concept])
+        insight.set_concept_working_on(1, "purpose", "values_alignment", True)
+        concept["score"] = 100
+        result = self.result()
+        self.assertEqual(result["working_on_concepts"][0]["score"], 100)
+        self.assertEqual(result["working_on_concepts"][0]["status"], "on_track")
+        concept.update(self.concept("values_alignment", logged=False))
+        result = self.result()
+        self.assertIsNone(result["working_on_concepts"][0]["score"])
+        self.assertEqual(result["working_on_concepts"][0]["scored_days_count"], 0)
+        self.assertEqual(insight.set_concept_working_on(1, "purpose", "values_alignment", False)["working_on_concepts"], [])
+
+    def test_all_struggling_concepts_can_be_working_on_without_fabricating_a_replacement(self):
+        self.add_pillar("purpose", [self.concept("values_alignment", score=0)])
+        result = insight.set_concept_working_on(1, "purpose", "values_alignment", True)
+        self.assertEqual(result["available_concepts"], [])
+        self.assertEqual(result["review"]["focus_count"], 0)
+        self.assertEqual(result["review"]["working_on_count"], 1)
+        self.assertEqual(result["review"]["off_track_count"], 1)
+        self.assertEqual(result["review"]["status"], "off_track")
+
+    def test_saved_working_on_flags_do_not_reactivate_a_removed_pillar_or_concept(self):
+        self.add_pillar("purpose", [self.concept("values_alignment", score=0)])
+        insight.set_concept_working_on(1, "purpose", "values_alignment", True)
+        self.pillars.clear()
+        self.add_pillar("reflection", [self.concept("emotional_awareness", score=20)])
+        result = self.result()
+        self.assertEqual(result["working_on_concepts"], [])
+        self.assertEqual([item["concept_key"] for item in result["available_concepts"]], ["emotional_awareness"])
+
+    def test_working_on_rejects_inactive_unscored_historical_or_unknown_concepts_and_non_boolean_state(self):
+        self.add_pillar("purpose", [self.concept("values_alignment"), self.concept("retired", logged=False, historical=True)])
+        for pillar, concept, enabled in [("reflection", "emotional_awareness", True), ("purpose", "retired", True),
+                                         ("purpose", "unknown", True), ("purpose", "values_alignment", "false")]:
+            with self.subTest(pillar=pillar, concept=concept, enabled=enabled):
+                with self.assertRaises(ValueError):
+                    insight.set_concept_working_on(1, pillar, concept, enabled)
+        self.write_working_on.assert_not_called()
 
     def test_legacy_cache_without_version_cannot_reintroduce_guidance(self):
         self.add_pillar("purpose", [self.concept("values_alignment")])

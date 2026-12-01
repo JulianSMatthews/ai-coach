@@ -1211,15 +1211,27 @@ function getBaseUrl() {
   return base.replace(/\/+$/, "");
 }
 
-function getAdminHeaders() {
-  const token = process.env.ADMIN_API_TOKEN;
-  const adminUserId = process.env.ADMIN_USER_ID;
-  if (!token || !adminUserId) {
-    throw new Error("ADMIN_API_TOKEN or ADMIN_USER_ID is not set");
+async function getAdminHeaders(base: string, signal?: AbortSignal | null) {
+  const token = process.env.ADMIN_API_TOKEN?.trim();
+  if (!token) throw new Error("Admin access is unavailable. Please try again shortly.");
+  const sessionToken = await getSessionToken();
+  if (!sessionToken) throw new Error("Sign in to access administration.");
+  let adminUserId: number;
+  try {
+    const response = await fetch(`${base}/api/v1/auth/me`, {
+      headers: { "X-Session-Token": sessionToken }, cache: "no-store", signal,
+    });
+    if (!response.ok) throw new Error("Invalid session");
+    const profile = await response.json();
+    if (!Number.isSafeInteger(profile?.user?.id) || profile.user.id <= 0) throw new Error("Invalid session identity");
+    adminUserId = profile.user.id;
+  } catch {
+    throw new Error("Your admin session could not be verified. Please sign in again.");
   }
+  // The backend checks this authenticated user's admin role and club scope.
   return {
     "X-Admin-Token": token,
-    "X-Admin-User-Id": adminUserId,
+    "X-Admin-User-Id": String(adminUserId),
   };
 }
 
@@ -1229,13 +1241,13 @@ async function getSessionToken(): Promise<string | null> {
     const { cookies, headers } = await import("next/headers");
     try {
       const store = await cookies();
-      const direct = store.get("hs_session")?.value;
+      const direct = store.get("hs_session")?.value?.trim();
       if (direct) return direct;
     } catch {}
     const hdrs = await headers();
     const cookieHeader = hdrs.get("cookie") || "";
-    const match = cookieHeader.match(/(?:^|; )hs_session=([^;]+)/);
-    return match ? match[1] : null;
+    const match = cookieHeader.match(/(?:^|;\s*)hs_session=([^;]*)/);
+    return match?.[1]?.trim() || null;
   } catch {
     return null;
   }
@@ -1276,14 +1288,16 @@ async function apiGet<T>(path: string, options: FetchOptions = {}): Promise<T> {
 async function apiAdmin<T>(path: string, options: RequestInit & { query?: FetchOptions["query"] } = {}): Promise<T> {
   const base = getBaseUrl();
   const url = withQuery(`${base}${path}`, options.query);
+  const adminHeaders = await getAdminHeaders(base, options.signal);
+  const headers = new Headers(options.headers);
+  Object.entries(adminHeaders).forEach(([name, value]) => headers.set(name, value));
   const res = await fetch(url, {
     ...options,
-    headers: {
-      ...(options.headers || {}),
-      ...getAdminHeaders(),
-    },
+    headers,
     cache: "no-store",
   });
+  if (res.status === 401) throw new Error("Your admin session could not be verified. Please sign in again.");
+  if (res.status === 403) throw new Error("Admin access denied.");
   const text = await res.text();
   if (!res.ok) {
     throw new Error(`API ${res.status} ${res.statusText}: ${text}`);
@@ -1607,6 +1621,52 @@ export async function getAdminUserDetails(userId: number): Promise<Record<string
 
 export async function getAdminUserAppState(userId: number): Promise<AdminUserAppState> {
   return apiAdmin<AdminUserAppState>(`/admin/users/${userId}/app-state`);
+}
+
+export type AdminInsightConcept = {
+  pillar_key: string;
+  pillar_label: string;
+  concept_key: string;
+  label: string;
+  score: number | null;
+  status: "off_track" | "on_track" | "unlogged" | "not_applicable";
+  is_historical: boolean;
+  is_working_on: boolean;
+  answered_days_count: number;
+  scored_days_count: number;
+  elapsed_days: number;
+  evidence_end_date: string | null;
+  target_label: string | null;
+};
+
+export type AdminInsightSelectionReport = {
+  user_id: number;
+  generated_at: string;
+  week: { start: string; through: string };
+  selection_rule: string;
+  review: {
+    reviewed_count: number;
+    off_track_count: number;
+    focus_count: number;
+    working_on_count: number;
+    on_track_count: number;
+    unlogged_count: number;
+    not_applicable_count: number;
+  };
+  selected_concepts: AdminInsightConcept[];
+  working_on_concepts: AdminInsightConcept[];
+  candidates: Array<AdminInsightConcept & {
+    score_rank: number | null;
+    suggestion_rank: number | null;
+    eligible_for_suggestion: boolean;
+    selection_reason: string;
+  }>;
+  not_selected_pillars: Array<{ pillar_key: string; label: string }>;
+  cache: { status: "current" | "stale" | "missing"; matches_current_selection: boolean; generated_at: string | null };
+};
+
+export async function getAdminUserInsightSelection(userId: number): Promise<AdminInsightSelectionReport> {
+  return apiAdmin<AdminInsightSelectionReport>(`/admin/users/${userId}/insight-selection`);
 }
 
 export async function getAdminUserReport(userId: number): Promise<Record<string, unknown>> {

@@ -228,7 +228,7 @@ from .daily_habits import (
     get_or_generate_cached_daily_habit_plan,
     update_daily_habit_plan_selection,
 )
-from .coach_insight import get_or_generate_cached_coach_insight
+from .coach_insight import get_or_generate_cached_coach_insight, set_concept_working_on, get_insight_selection_report
 from .pillar_progress import get_pillar_progress, get_concept_coaching, CoachingUnavailableError
 from .education_plan import (
     ensure_education_plan_schema,
@@ -8409,6 +8409,24 @@ def api_user_coach_insight(
         },
     )
     return result
+
+
+@api_v1.post("/users/{user_id}/coach-insight/working-on")
+def api_user_coach_insight_working_on(
+    user_id: int,
+    request: Request,
+    body: dict[str, Any] | None = Body(default=None),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+    x_admin_user_id: str | None = Header(None, alias="X-Admin-User-Id"),
+):
+    _resolve_user_access(request=request, user_id=user_id, x_admin_token=x_admin_token, x_admin_user_id=x_admin_user_id)
+    if _is_readonly_admin_preview_request(request, x_admin_token=x_admin_token, x_admin_user_id=x_admin_user_id):
+        raise HTTPException(status_code=403, detail="Admin app preview is read-only")
+    payload = body or {}
+    try:
+        return set_concept_working_on(user_id, payload.get("pillar_key"), payload.get("concept_key"), payload.get("working_on"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @api_v1.get("/users/{user_id}/education-plan/today")
@@ -22479,6 +22497,16 @@ def admin_user_performance(user_id: int, week: str | None = None, admin_user: Us
     if anchor is None or anchor > today:
         raise HTTPException(status_code=400, detail="week must be a valid date on or before today")
     return get_pillar_tracker_summary(user_id, anchor=anchor, skip_quote_generation=True)
+
+
+@admin.get("/users/{user_id}/insight-selection")
+def admin_user_insight_selection(user_id: int, admin_user: User = Depends(_require_admin)):
+    with SessionLocal() as session:
+        user = session.get(User, user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="user not found")
+        _ensure_club_scope(admin_user, user)
+    return get_insight_selection_report(user_id)
 
 
 @admin.get("/users/{user_id}/app-state")
