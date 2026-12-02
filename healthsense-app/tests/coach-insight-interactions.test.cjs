@@ -751,6 +751,33 @@ test('refresh retains unchanged generated steps but changed evidence waits for a
   assert.equal(coachingCalls(h).length, 2);
 });
 
+test('a bookmark response with changed evidence invalidates another loaded step even when its score is unchanged', async t => {
+  let data = sample(), firstConceptGenerations = 0;
+  data.available_concepts[0].evidence_signature = 'original-answers';
+  const second = structuredClone(data.available_concepts[1]);
+  const h = harness(async () => structuredClone(data), async body => ai(body, {
+    action: body.conceptKey === 'concept_1'
+      ? ++firstConceptGenerations === 1 ? 'STEP FOR THE OLD SAME-SCORE ANSWERS' : 'STEP FOR THE NEW SAME-SCORE ANSWERS'
+      : 'THE SECOND CONCEPT SAVED STEP',
+  }), {}, async () => {
+    data.available_concepts = [{ ...data.available_concepts[0], evidence_signature: 'updated-answers' }];
+    data.working_on_concepts = [{ ...second, is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+      saved_guidance: ai({ pillarKey: 'purpose', conceptKey: 'concept_2' }, { action: 'THE SECOND CONCEPT SAVED STEP' }) }];
+    data.review.focus_count = 1; data.review.working_on_count = 1;
+    return structuredClone(data);
+  });
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Get small step', 'Concept 1: off track');
+  assert.ok(h.text().includes('STEP FOR THE OLD SAME-SCORE ANSWERS'));
+  await h.click('Save Concept 2 to Tagged', 'Concept 2: off track');
+  assert.doesNotMatch(h.text(), /STEP FOR THE OLD SAME-SCORE ANSWERS/);
+  assert.match(h.rows()[0].headerText, /20\s*\/\s*100/);
+  assert.equal(coachingCalls(h).length, 2);
+  await h.click('Get small step', 'Concept 1: off track');
+  assert.ok(h.text().includes('STEP FOR THE NEW SAME-SCORE ANSWERS'));
+  assert.equal(coachingCalls(h).length, 3);
+});
+
 test('saved historical or inactive concepts remain accessible with their original step outside the current review pool', async t => {
   const data = sample({ offTrackCount: 0, onTrackCount: 0 });
   data.working_on_concepts = [{
