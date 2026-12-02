@@ -9,10 +9,12 @@ const STEP = { pillarKey: 'purpose', conceptKey: 'values_alignment', guidanceGen
 const SUMMARY = 'You have a few small steps to choose from. Start with one that fits your day, and give yourself room to practise.';
 const CONFIG = { voices: [{ id: 'marin', label: 'Marin' }, { id: 'sage', label: 'Sage' }], default_voice: 'marin', conversation_available: true, speech_available: true };
 
-function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map() } = {}) {
+function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(), strictGesture = false, primeAudio = false } = {}) {
   const instances = new Map(), modules = new Map(), hosts = new Map(), calls = [], audio = [], created = [], revoked = [], renders = [], events = new Map();
   let active, effects = [], dirty = true, tree, unmounted = false, updatesAfterUnmount = 0, closed = 0;
   let currentProps = { userId: '42', steps: [{ ...STEP }], onClose() { closed++; }, ...props };
+  let gesture = false;
+  const audioSession = { type: 'auto' };
   const previousFocus = { focused: 0, focus() { this.focused++; } };
   const document = {
     activeElement: previousFocus, body: { style: { overflow: '' } }, hidden: false, visibilityState: 'visible',
@@ -33,13 +35,15 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
     };
   };
   class FakeAudio {
-    constructor(src) { this.src = src || ''; this.paused = true; this.ended = false; this.currentTime = 0; this.playCalls = 0; this.pauseCalls = 0; this.listeners = new Map(); audio.push(this); }
+    constructor(src) { this.src = src || ''; this.paused = true; this.ended = false; this.currentTime = 0; this.playCalls = 0; this.unlockCalls = 0; this.unlocked = false; this.pauseCalls = 0; this.listeners = new Map(); audio.push(this); }
     addEventListener(name, fn) { if (!this.listeners.has(name)) this.listeners.set(name, new Set()); this.listeners.get(name).add(fn); }
     removeEventListener(name, fn) { this.listeners.get(name)?.delete(fn); }
     emit(name) { this[`on${name}`]?.(); for (const fn of this.listeners.get(name) || []) fn(); }
     async play() {
-      this.playCalls++;
-      if (blockedAudio) throw new Error('AUTOPLAY PRIVATE DETAIL');
+      if (this.src.startsWith('data:audio/wav')) this.unlockCalls++;
+      else this.playCalls++;
+      if (blockedAudio || (strictGesture && !gesture && !this.unlocked)) throw new Error('AUTOPLAY PRIVATE DETAIL');
+      if (gesture) this.unlocked = true;
       this.paused = false; this.ended = false; this.emit('play'); this.emit('playing');
     }
     pause() { this.pauseCalls++; this.paused = true; this.emit('pause'); }
@@ -73,7 +77,7 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
       const instance = active, index = instance.cursor++;
       if (!instance.slots[index] || !equal(instance.slots[index].deps, deps)) {
         const previous = instance.slots[index]?.cleanup;
-        const slot = instance.slots[index] = { deps };
+        const slot = instance.slots[index] = { deps, setup: fn };
         effects.push(() => { previous?.(); if (instance.alive && instance.slots[index] === slot) slot.cleanup = fn(); });
       }
     },
@@ -91,6 +95,7 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
     const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017, jsx: ts.JsxEmit.ReactJSX } }).outputText;
     vm.runInNewContext(compiled, {
       exports, AbortController, URL: BlobURL, URLSearchParams, Date, Error, Blob, Audio: FakeAudio,
+      navigator: { audioSession },
       fetch: request, document, localStorage, sessionStorage: localStorage, HTMLElement: Object,
       window: { localStorage, sessionStorage: localStorage, matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
       setTimeout, clearTimeout, requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame() {},
@@ -108,6 +113,11 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
     return exports;
   }
   const Component = load('src/components/InsightConversationCard.tsx').default;
+  if (primeAudio) {
+    gesture = true;
+    currentProps.audioChannel = load('src/lib/insightAudio.ts').primeInsightAudio();
+    gesture = false;
+  }
   const text = node => node == null || typeof node === 'boolean' ? '' : Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'object' ? text(node.props?.children) : String(node);
   const all = (node, check) => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(child => all(child, check)) : [...(check(node) ? [node] : []), ...all(node.props?.children, check)];
   const cleanup = instance => { instance.alive = false; instance.slots.forEach(slot => slot?.cleanup?.()); };
@@ -147,7 +157,7 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
   };
   function field(label) { const found = all(tree, node => node.props?.['aria-label'] === label)[0]; assert.ok(found, `Missing field ${label}`); return found; }
   return {
-    calls, audio, created, revoked, renders, dictation, document, previousFocus, flush,
+    calls, audio, created, revoked, renders, dictation, document, previousFocus, audioSession, flush,
     text: () => text(tree).replace(/\s+/g, ' ').trim(),
     buttons: () => all(tree, node => node.type === 'button').map(node => ({ label: node.props['aria-label'] || text(node).trim(), disabled: Boolean(node.props.disabled) })),
     roles: () => all(tree, node => node.props?.role).map(node => ({ role: node.props.role, label: node.props['aria-label'] })),
@@ -157,7 +167,9 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
       const button = all(tree, node => node.type === 'button' && (node.props['aria-label'] || text(node).trim()) === label)[0];
       assert.ok(button, `Missing button ${label}. Available: ${this.buttons().map(item => item.label).join(', ')}`);
       assert.ok(!button.props.disabled, `Button ${label} is disabled`);
-      button.props.onClick?.({ preventDefault() {}, stopPropagation() {} }); await flush();
+      gesture = true;
+      try { button.props.onClick?.({ preventDefault() {}, stopPropagation() {} }); } finally { gesture = false; }
+      await flush();
     },
     async change(label, value) { field(label).props.onChange({ target: { value }, currentTarget: { value } }); await flush(); },
     async submit() {
@@ -167,6 +179,11 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
     async update(next) { currentProps = { ...currentProps, ...next }; dirty = true; await flush(); },
     async visibility(hidden) { document.hidden = hidden; document.visibilityState = hidden ? 'hidden' : 'visible'; for (const listener of events.get('visibilitychange') || []) listener(); await flush(); },
     async keydown(key, shiftKey = false) { for (const listener of events.get('keydown') || []) listener({ key, shiftKey, preventDefault() {} }); await flush(); },
+    async replayEffects() {
+      for (const instance of instances.values()) for (const slot of instance.slots) if (slot?.setup) slot.cleanup?.();
+      for (const instance of instances.values()) for (const slot of instance.slots) if (slot?.setup) slot.cleanup = slot.setup();
+      await flush();
+    },
     async dictate(text) { dictation.active = false; dictation.status = 'idle'; dictation.callback(text); dirty = true; await flush(); },
     setBlockedAudio(value) { blockedAudio = value; },
     unmount() { if (!unmounted) { unmounted = true; for (const instance of instances.values()) cleanup(instance); } },
@@ -228,6 +245,68 @@ test('blocked autoplay keeps the summary readable and offers explicit playback',
   assert.equal(h.audio[0].playCalls, 2);
 });
 
+test('the initiating tap primes one reusable element before asynchronous summary and speech loading', async t => {
+  const h = harness({ strictGesture: true, primeAudio: true });
+  t.after(() => h.unmount());
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.audio.length, 1);
+  assert.equal(h.audio[0].unlocked, true);
+  await h.flush();
+  assert.equal(h.audio.length, 1);
+  assert.equal(h.audio[0].playCalls, 1);
+  assert.ok(h.buttons().some(button => button.label === 'Pause guidance'));
+  assert.doesNotMatch(h.text(), /Tap Play/);
+});
+
+test('one Play tap unlocks a newly selected voice even when initial autoplay was blocked', async t => {
+  const h = harness({ strictGesture: true });
+  t.after(() => h.unmount()); await h.flush();
+  assert.match(h.text(), /Tap Play/);
+  assert.equal(h.audio[0].unlocked, false);
+  await h.change('Voice', 'sage');
+  await h.click('Play guidance');
+  assert.equal(h.audio.length, 1, 'Changing voices must reuse the approved element');
+  assert.equal(h.audio[0].unlocked, true);
+  assert.ok(h.buttons().some(button => button.label === 'Pause guidance'));
+  assert.doesNotMatch(h.text(), /Tap Play/);
+  assert.equal(JSON.parse(speeches(h).at(-1).options.body).voice, 'sage');
+});
+
+test('Strict Mode effect replay preserves the opening tap audio approval while cancelling the first request', async t => {
+  let initialConfig, configs = 0;
+  const h = harness({ strictGesture: true, primeAudio: true, fetcher: async url => {
+    if (url.includes('voice-config')) return ++configs === 1 ? new Promise(resolve => { initialConfig = resolve; }) : CONFIG;
+    if (url.endsWith('/conversation')) return { text: SUMMARY };
+    return new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } });
+  } });
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.audio.length, 1);
+  await h.replayEffects();
+  assert.equal(h.calls[0].options.signal.aborted, true);
+  assert.equal(h.audio.length, 1);
+  assert.equal(h.audio[0].unlocked, true);
+  assert.ok(h.buttons().some(button => button.label === 'Pause guidance'));
+  initialConfig(CONFIG); await h.flush();
+  assert.equal(conversations(h).length, 1);
+  assert.equal(speeches(h).length, 1);
+});
+
+test('spoken replies restore playback routing after recording and close restores the original audio session', async () => {
+  const h = harness({ strictGesture: true, primeAudio: true });
+  await h.flush();
+  assert.equal(h.audioSession.type, 'playback');
+  await h.click('Speak your message');
+  h.audioSession.type = 'play-and-record';
+  await h.dictate('Where could I begin?');
+  assert.equal(h.audioSession.type, 'playback');
+  assert.equal(h.audio.length, 1);
+  assert.ok(h.buttons().some(button => button.label === 'Pause guidance'));
+  await h.click('Close conversation');
+  assert.equal(h.audioSession.type, 'auto');
+  h.unmount();
+  assert.equal(h.audioSession.type, 'auto');
+});
+
 test('a typed follow-up uses the same small-step references and bounded prior conversation', async t => {
   const h = harness({ fetcher: async (url, options) => url.includes('voice-config') ? CONFIG : url.endsWith('/speech')
     ? new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } })
@@ -275,7 +354,7 @@ test('unmounting aborts pending guidance and ignores late responses without audi
   assert.equal(conversations(h)[0].options.signal.aborted, true);
   resolve({ text: 'A late private summary.' }); await h.flush();
   assert.equal(speeches(h).length, 0);
-  assert.equal(h.audio.length, 0);
+  assert.equal(h.audio.reduce((count, item) => count + item.playCalls, 0), 0);
   assert.equal(h.updatesAfterUnmount(), 0);
 });
 
@@ -316,7 +395,7 @@ test('unavailable speech keeps guidance readable and supports an explicit retry 
   assert.ok(h.text().includes(SUMMARY));
   assert.match(h.text(), /read your guidance/i);
   assert.doesNotMatch(h.text(), /PRIVATE PROVIDER FAILURE/);
-  assert.equal(h.audio.length, 0);
+  assert.equal(h.audio.reduce((count, item) => count + item.playCalls, 0), 0);
   await h.click('Play guidance');
   assert.equal(speeches(h).length, 2);
   assert.equal(conversations(h).length, 1);

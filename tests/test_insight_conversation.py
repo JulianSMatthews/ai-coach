@@ -122,6 +122,19 @@ class InsightConversationTests(unittest.TestCase):
                     conversation.generate_insight_conversation(42, [reference()])
                 self.assertNotIn("PRIVATE", str(error.exception))
 
+    def test_provider_failure_logging_exposes_only_operation_type_and_status(self):
+        class ProviderFailure(RuntimeError):
+            status_code = 429
+
+        self.llm.side_effect = ProviderFailure("PRIVATE PROVIDER KEY AND PROMPT")
+        with self.assertLogs("app.insight_conversation", level="WARNING") as output:
+            with self.assertRaises(conversation.InsightConversationUnavailable):
+                conversation.generate_insight_conversation(42, [reference()])
+        self.assertEqual(len(output.output), 1)
+        self.assertIn("operation=conversation error_type=ProviderFailure status=429", output.output[0])
+        self.assertNotIn("PRIVATE", output.output[0])
+        self.assertNotIn(guidance()["action"], output.output[0])
+
 
 class InsightSpeechTests(unittest.TestCase):
     def setUp(self):
@@ -169,6 +182,18 @@ class InsightSpeechTests(unittest.TestCase):
             conversation.generate_insight_speech(42, "Hello", "marin")
         self.assertNotIn("PRIVATE", str(error.exception))
         self.usage.assert_not_called()
+
+    def test_speech_failure_logging_never_contains_provider_secrets_or_spoken_text(self):
+        class ProviderFailure(RuntimeError):
+            status_code = 503
+
+        self.client.audio.speech.create.side_effect = ProviderFailure("PRIVATE PROVIDER KEY")
+        with self.assertLogs("app.insight_conversation", level="WARNING") as output:
+            with self.assertRaises(conversation.InsightConversationUnavailable):
+                conversation.generate_insight_speech(42, "PRIVATE SPOKEN TEXT", "marin")
+        self.assertEqual(len(output.output), 1)
+        self.assertIn("operation=speech error_type=ProviderFailure status=503", output.output[0])
+        self.assertNotIn("PRIVATE", output.output[0])
 
 
 class InsightConversationRouteTests(unittest.TestCase):

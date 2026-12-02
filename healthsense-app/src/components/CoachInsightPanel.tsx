@@ -8,6 +8,7 @@ import ConceptGuidanceSections from "@/components/ConceptGuidanceSections";
 import { insightStepKey, readInsightSteps, readInsightNavigation, validInsightStep, writeInsightNavigation, writeInsightSteps } from "@/lib/insightGuidanceCache";
 import type { InsightStepCache } from "@/lib/insightGuidanceCache";
 import InsightConversationCard from "@/components/InsightConversationCard";
+import { primeInsightAudio, type InsightAudioChannel } from "@/lib/insightAudio";
 
 const MAX_FOCUS_CONCEPTS = 6;
 const conceptId = (concept: CoachInsightConcept) => `${concept.pillar_key}:${concept.concept_key}`;
@@ -159,7 +160,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
   const [workingError, setWorkingError] = useState<string | null>(null);
   const [workingNotice, setWorkingNotice] = useState("");
   const [steps, setSteps] = useState<InsightStepCache>(() => readInsightSteps(userId));
-  const [conversation, setConversation] = useState<{ userId: string; steps: ConversationStep[] } | null>(null);
+  const [conversation, setConversation] = useState<{ userId: string; steps: ConversationStep[]; audioChannel: InsightAudioChannel | null } | null>(null);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const suggestedButtonRef = useRef<HTMLButtonElement | null>(null);
   const workingButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -325,7 +326,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
             <button ref={workingButtonRef} type="button" aria-label="Tagged" aria-pressed={view === "working"} onClick={() => changeView("working")} className={`min-h-11 rounded-full px-2 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "working" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Tagged {workingOn.length}</button>
           </nav>
           <div className="flex shrink-0 gap-1">
-            <button type="button" aria-label="Talk through small steps" title="Talk through your small steps" onClick={() => setConversation({ userId, steps: conversationSteps })} className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563eb] text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]">
+            <button type="button" aria-label="Talk through small steps" title="Talk through your small steps" onClick={() => setConversation({ userId, steps: conversationSteps, audioChannel: conversationSteps.length ? primeInsightAudio() : null })} className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563eb] text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]">
               <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4" /></svg>
             </button>
             <button type="button" aria-label="Refresh insights" title="Refresh insights" onClick={() => setReload((value) => value + 1)} className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2">
@@ -398,7 +399,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
           <button type="button" onClick={() => showConcept(activeIndex + 1)} disabled={activeIndex === concepts.length - 1} aria-label="Next concept" className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-2xl text-[var(--text-primary)] disabled:opacity-30">›</button>
         </nav>
       ) : null}
-      {conversation?.userId === userId ? <InsightConversationCard key={userId} userId={userId} steps={conversation.steps} onClose={() => setConversation(null)} /> : null}
+      {conversation?.userId === userId ? <InsightConversationCard key={userId} userId={userId} steps={conversation.steps} audioChannel={conversation.audioChannel} onClose={() => setConversation(null)} /> : null}
     </section>
   );
 }

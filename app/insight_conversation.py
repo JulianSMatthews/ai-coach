@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import datetime
@@ -23,6 +24,14 @@ VOICES = (
     {"id": "alloy", "label": "Alloy"},
 )
 _PILLARS = {"reflection", "purpose", "resilience", "recovery", "nutrition", "training"}
+_logger = logging.getLogger(__name__)
+
+
+def _log_voice_failure(operation: str, error: Exception) -> None:
+    """Keep provider failures diagnosable without logging prompts or secrets."""
+    status = getattr(error, "status_code", None)
+    _logger.warning("Insight voice failed: operation=%s error_type=%s status=%s",
+                    operation, type(error).__name__, status if isinstance(status, int) else None)
 
 
 class InsightConversationUnavailable(RuntimeError):
@@ -129,6 +138,7 @@ def generate_insight_conversation(user_id: int, references: Any, messages: Any =
         if not isinstance(raw, str) or not raw.strip() or len(raw.strip()) > 1200:
             raise ValueError("Invalid conversation response")
     except Exception as exc:
+        _log_voice_failure("conversation", exc)
         raise InsightConversationUnavailable("Voice guidance is unavailable right now. Please try again.") from exc
     return {"text": raw.strip()}
 
@@ -151,6 +161,7 @@ def generate_insight_speech(user_id: int, text: Any, voice: Any) -> bytes:
         if not isinstance(audio, bytes) or not audio or len(audio) > 8_000_000:
             raise ValueError("Invalid speech response")
     except Exception as exc:
+        _log_voice_failure("speech", exc)
         raise InsightConversationUnavailable("Voice playback is unavailable right now. Please try again.") from exc
     log_usage_event(user_id=int(user_id), provider="openai", product="tts", model="gpt-4o-mini-tts",
                     units=len(text.strip()), unit_type="characters", tag="insight_conversation_speech",

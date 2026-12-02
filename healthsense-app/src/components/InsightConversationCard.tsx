@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useInsightDictation } from "@/lib/useInsightDictation";
+import { createInsightAudioChannel, type InsightAudioChannel } from "@/lib/insightAudio";
 import styles from "./InsightConversationCard.module.css";
 
 export type InsightConversationStep = { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string; label: string };
@@ -30,11 +31,12 @@ function Icon({ name }: { name: "play" | "pause" | "replay" | "mic" | "stop" | "
   </svg>;
 }
 
-export default function InsightConversationCard({ userId, steps, onClose, interactive = true }: {
+export default function InsightConversationCard({ userId, steps, onClose, interactive = true, audioChannel }: {
   userId: string;
   steps: InsightConversationStep[];
   onClose: () => void;
   interactive?: boolean;
+  audioChannel?: InsightAudioChannel | null;
 }) {
   // Freeze the selected saved/opened steps for this conversation.
   const [context] = useState(() => steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
@@ -53,6 +55,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const resources = useRef<AudioResources>({});
+  const channelRef = useRef<InsightAudioChannel | null>(audioChannel || null);
   const speechRun = useRef(0);
   const conversationRequest = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -65,13 +68,12 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     const current = resources.current;
     resources.current = {};
     current.controller?.abort();
-    if (current.audio) {
-      current.audio.onplaying = null;
-      current.audio.onended = null;
-      current.audio.onerror = null;
-      current.audio.pause();
-      current.audio.removeAttribute("src");
-      current.audio.load();
+    const audio = current.audio;
+    if (audio) {
+      audio.onplaying = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
     }
     if (current.url) URL.revokeObjectURL(current.url);
   }, []);
@@ -90,11 +92,20 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     if (existing.audio && existing.text === text && existing.voice === selectedVoice) {
       const run = speechRun.current;
       if (replay) existing.audio.currentTime = 0;
+      channelRef.current?.preparePlayback();
       try { await existing.audio.play(); }
       catch { if (mounted.current && speechRun.current === run && !document.hidden) { setPlayback("idle"); setNotice("Tap Play to hear your guidance, or read it below."); } }
       return;
     }
     releaseAudio();
+    const channel = channelRef.current || createInsightAudioChannel();
+    channelRef.current = channel;
+    if (!channel) {
+      setPlayback("idle");
+      setAudioError("Voice playback is unavailable here. You can read your guidance below.");
+      return;
+    }
+    channel.unlock();
     const run = speechRun.current;
     const active = () => mounted.current && speechRun.current === run && !document.hidden;
     const controller = new AbortController();
@@ -110,7 +121,9 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       if (!active()) return;
       if (!blob.size || blob.size > 5_000_000) throw new Error("Voice playback is unavailable right now. You can read your guidance below.");
       const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
+      const audio = channel.audio;
+      channel.preparePlayback();
+      audio.src = url;
       resources.current = { audio, url, text, voice: selectedVoice };
       audio.onplaying = () => { if (active()) setPlayback("playing"); };
       audio.onended = () => { if (active()) setPlayback("idle"); };
@@ -177,6 +190,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     conversationRequest.current?.abort();
     stopDictationRef.current?.();
     stopPlayback();
+    channelRef.current?.dispose();
     onCloseRef.current();
   }, [stopPlayback]);
 
@@ -204,6 +218,14 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       mounted.current = false;
       conversationRequest.current?.abort();
       releaseAudio();
+      const channel = channelRef.current;
+      // React may immediately replay effects in development. Keep the element
+      // approved by the opening tap while still pausing/aborting real output now.
+      void Promise.resolve().then(() => {
+        if (mounted.current && channelRef.current === channel) return;
+        channel?.dispose();
+        if (channelRef.current === channel) channelRef.current = null;
+      });
       document.body.style.overflow = overflow;
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVisibility);
