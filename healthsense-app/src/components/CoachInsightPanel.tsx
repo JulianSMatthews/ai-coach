@@ -7,9 +7,11 @@ import ConceptGuidanceCard from "@/components/ConceptGuidanceCard";
 import ConceptGuidanceSections from "@/components/ConceptGuidanceSections";
 import { insightStepKey, readInsightSteps, readInsightNavigation, validInsightStep, writeInsightNavigation, writeInsightSteps } from "@/lib/insightGuidanceCache";
 import type { InsightStepCache } from "@/lib/insightGuidanceCache";
+import InsightConversationCard from "@/components/InsightConversationCard";
 
 const MAX_FOCUS_CONCEPTS = 6;
 const conceptId = (concept: CoachInsightConcept) => `${concept.pillar_key}:${concept.concept_key}`;
+type ConversationStep = { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string; label: string };
 
 function evidenceDate(value?: string | null): boolean {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -157,6 +159,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
   const [workingError, setWorkingError] = useState<string | null>(null);
   const [workingNotice, setWorkingNotice] = useState("");
   const [steps, setSteps] = useState<InsightStepCache>(() => readInsightSteps(userId));
+  const [conversation, setConversation] = useState<{ userId: string; steps: ConversationStep[] } | null>(null);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const suggestedButtonRef = useRef<HTMLButtonElement | null>(null);
   const workingButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -178,6 +181,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
     setSavingKey(null);
     setWorkingError(null);
     setWorkingNotice("");
+    setConversation(null);
     setSteps(readInsightSteps(userId));
     const load = async () => {
       try {
@@ -277,6 +281,15 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
   const suggested = focusConcepts(result.available_concepts || []);
   const workingOn = result.working_on_concepts || [];
   const concepts = view === "working" ? workingOn : suggested;
+  const conversationSteps: ConversationStep[] = [];
+  for (const concept of [...workingOn, ...suggested]) {
+    const step = validInsightStep(concept.saved_guidance, concept) ? concept.saved_guidance :
+      steps[insightStepKey(userId, concept, review.week_start_date!, review.through_date!)];
+    if (validInsightStep(step, concept) && !conversationSteps.some((item) => item.pillarKey === concept.pillar_key && item.conceptKey === concept.concept_key)) {
+      conversationSteps.push({ pillarKey: concept.pillar_key, conceptKey: concept.concept_key, guidanceGeneratedAt: step.generated_at, label: concept.label });
+    }
+    if (conversationSteps.length === 12) break;
+  }
   const allNotApplicable = review.not_applicable_count > 0 && review.unlogged_count === 0 && review.on_track_count === 0 && review.off_track_count === 0;
   const changeView = (next: "suggested" | "working") => {
     if (next === view) return;
@@ -306,12 +319,19 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
   return (
     <section aria-label="Concept insights" aria-roledescription={concepts.length ? "carousel" : undefined} className="mx-auto flex h-full min-h-0 min-w-0 w-full max-w-[29rem] flex-col gap-3 px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-[calc(10rem+env(safe-area-inset-bottom))]">
       <div className="shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <nav aria-label="Insight lists" className="flex gap-2">
-            <button ref={suggestedButtonRef} type="button" aria-label="Suggested" aria-pressed={view === "suggested"} onClick={() => changeView("suggested")} className={`min-h-11 rounded-full px-3 py-2 text-[13px] font-semibold ${view === "suggested" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Suggested {suggested.length}</button>
-            <button ref={workingButtonRef} type="button" aria-label="Tagged" aria-pressed={view === "working"} onClick={() => changeView("working")} className={`min-h-11 rounded-full px-3 py-2 text-[13px] font-semibold ${view === "working" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Tagged {workingOn.length}</button>
+        <div className="flex items-center justify-between gap-1">
+          <nav aria-label="Insight lists" className="flex gap-1">
+            <button ref={suggestedButtonRef} type="button" aria-label="Suggested" aria-pressed={view === "suggested"} onClick={() => changeView("suggested")} className={`min-h-11 rounded-full px-2 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "suggested" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Suggested {suggested.length}</button>
+            <button ref={workingButtonRef} type="button" aria-label="Tagged" aria-pressed={view === "working"} onClick={() => changeView("working")} className={`min-h-11 rounded-full px-2 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "working" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Tagged {workingOn.length}</button>
           </nav>
-          <button type="button" onClick={() => setReload((value) => value + 1)} className="min-h-11 text-[12px] font-semibold text-[var(--text-secondary)] underline underline-offset-4">Refresh insights</button>
+          <div className="flex shrink-0 gap-1">
+            <button type="button" aria-label="Talk through small steps" title="Talk through your small steps" onClick={() => setConversation({ userId, steps: conversationSteps })} className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563eb] text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]">
+              <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4" /></svg>
+            </button>
+            <button type="button" aria-label="Refresh insights" title="Refresh insights" onClick={() => setReload((value) => value + 1)} className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2">
+              <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" /></svg>
+            </button>
+          </div>
         </div>
         <p className="mt-1 text-[12px] leading-5 text-[var(--text-secondary)]">{view === "working" ? "Your saved small steps" : `${progressWeekLabel(review.week_start_date || "", review.through_date || "")} · Lowest scores first`}</p>
       </div>
@@ -378,6 +398,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
           <button type="button" onClick={() => showConcept(activeIndex + 1)} disabled={activeIndex === concepts.length - 1} aria-label="Next concept" className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-2xl text-[var(--text-primary)] disabled:opacity-30">›</button>
         </nav>
       ) : null}
+      {conversation?.userId === userId ? <InsightConversationCard key={userId} userId={userId} steps={conversation.steps} onClose={() => setConversation(null)} /> : null}
     </section>
   );
 }

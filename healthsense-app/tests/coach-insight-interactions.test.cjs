@@ -109,6 +109,10 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       require(name) {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
+        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps, onClose }) {
+          return require('react/jsx-runtime').jsx('div', { role: 'dialog', 'aria-label': 'Insight conversation', 'data-user-id': userId, 'data-steps': steps,
+            children: require('react/jsx-runtime').jsx('button', { 'aria-label': 'Close conversation', onClick: onClose, children: 'Close' }) });
+        } };
         if (name.startsWith('@/')) {
           const target = path.join('src', name.slice(2));
           return load(fs.existsSync(`${target}.tsx`) ? `${target}.tsx` : `${target}.ts`);
@@ -194,6 +198,10 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
     })),
     sections: () => all(tree, node => node.props?.className?.split(' ').includes('guidance-reveal')).map(canonical),
     roles: () => all(tree, node => node.props?.role).map(node => node.props.role),
+    conversation: () => {
+      const card = all(tree, node => node.props?.role === 'dialog' && node.props['aria-label'] === 'Insight conversation')[0];
+      return card ? { userId: card.props['data-user-id'], steps: JSON.parse(JSON.stringify(card.props['data-steps'])) } : null;
+    },
     buttons: () => all(tree, node => node.type === 'button').map(node => ({
       label: node.props['aria-label'] || text(node).trim(), disabled: Boolean(node.props.disabled), current: node.props['aria-current'],
       selected: node.props['aria-selected'], pressed: node.props['aria-pressed'],
@@ -261,6 +269,39 @@ function harness(reviewRequest = async () => sample(), coachRequest = async body
     : reviewRequest(url, options, attempt), props, options);
 }
 const coachingCalls = h => h.calls.filter(call => call.url === '/api/pillar-progress/coaching');
+
+test('voice conversation opens with existing Tagged and explicitly generated steps without generating other concepts', async t => {
+  const data = sample();
+  const saved = { pillar_key: 'recovery', concept_key: 'sleep_quality', label: 'Sleep quality', score: 10,
+    status: 'off_track', is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+    saved_guidance: ai({ pillarKey: 'recovery', conceptKey: 'sleep_quality' }, { action: 'AN EXISTING SAVED STEP' }) };
+  data.working_on_concepts = [saved]; data.review.working_on_count = 1;
+  const h = harness(async () => structuredClone(data));
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(coachingCalls(h).length, 0);
+  await h.click('Get small step', 'Concept 1: off track');
+  assert.equal(coachingCalls(h).length, 1);
+  await h.click('Talk through small steps');
+  assert.deepEqual(h.conversation(), { userId: '42', steps: [
+    { pillarKey: 'recovery', conceptKey: 'sleep_quality', guidanceGeneratedAt: saved.saved_guidance.generated_at, label: 'Sleep quality' },
+    { pillarKey: 'purpose', conceptKey: 'concept_1', guidanceGeneratedAt: '2026-11-18T10:00:00Z', label: 'Concept 1' },
+  ] });
+  assert.equal(coachingCalls(h).length, 1);
+  assert.equal(h.calls.filter(call => call.url.endsWith('/conversation')).length, 0, 'The card owns explicit conversation generation');
+  await h.click('Close conversation');
+  assert.equal(h.conversation(), null);
+});
+
+test('opening a voice card without an existing step never pre-generates the suggested concepts', async t => {
+  const h = harness(async () => sample());
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Talk through small steps');
+  assert.deepEqual(h.conversation(), { userId: '42', steps: [] });
+  assert.equal(coachingCalls(h).length, 0);
+  assert.equal(h.calls.length, 1);
+  await h.update({ userId: '43' });
+  assert.equal(h.conversation(), null, 'A member change removes the previous conversation card');
+});
 const workingCalls = h => h.calls.filter(call => call.url === '/api/coach-insight/working-on');
 const reviewCalls = h => h.calls.filter(call => call.options.method !== 'POST');
 

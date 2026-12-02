@@ -229,6 +229,9 @@ from .daily_habits import (
     update_daily_habit_plan_selection,
 )
 from .coach_insight import get_or_generate_cached_coach_insight, set_concept_working_on, get_insight_selection_report
+from .insight_conversation import (
+    generate_insight_conversation, generate_insight_speech, get_insight_voice_config, InsightConversationUnavailable,
+)
 from .pillar_progress import get_pillar_progress, get_concept_coaching, CoachingUnavailableError
 from .education_plan import (
     ensure_education_plan_schema,
@@ -8427,6 +8430,59 @@ def api_user_coach_insight_working_on(
         return set_concept_working_on(user_id, payload.get("pillar_key"), payload.get("concept_key"), payload.get("working_on"), payload.get("guidance_generated_at"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _require_insight_conversation_member(request: Request, user_id: int) -> None:
+    # Voice generation accepts only the target member's actual app session.
+    # Shared admin headers must never provide a fallback for these endpoints.
+    headers = {"Cache-Control": "private, no-store"}
+    member = _get_session_user(request)
+    if member is None:
+        raise HTTPException(status_code=401, detail="Session required", headers=headers)
+    if int(member.id) != int(user_id):
+        raise HTTPException(status_code=403, detail="Forbidden", headers=headers)
+    if _is_admin_app_preview_session(request):
+        raise HTTPException(status_code=403, detail="Admin app preview is read-only", headers=headers)
+
+
+@api_v1.get("/users/{user_id}/coach-insight/voice-config")
+def api_user_coach_insight_voice_config(user_id: int, request: Request):
+    _require_insight_conversation_member(request, user_id)
+    return JSONResponse(get_insight_voice_config(), headers={"Cache-Control": "private, no-store"})
+
+
+@api_v1.post("/users/{user_id}/coach-insight/conversation")
+def api_user_coach_insight_conversation(user_id: int, request: Request, body: dict[str, Any] | None = Body(default=None)):
+    _require_insight_conversation_member(request, user_id)
+    headers = {"Cache-Control": "private, no-store"}
+    payload = body or {}
+    try:
+        if set(payload) - {"steps", "messages", "message"}:
+            raise ValueError("Choose existing small steps to discuss.")
+        if ("messages" in payload and payload["messages"] is None) or ("message" in payload and payload["message"] is None):
+            raise ValueError("Provide valid conversation messages.")
+        result = generate_insight_conversation(user_id, payload.get("steps"), payload.get("messages"), payload.get("message"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers=headers) from exc
+    except InsightConversationUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Voice guidance is unavailable right now. Please try again.", headers=headers) from exc
+    return JSONResponse(result, headers=headers)
+
+
+@api_v1.post("/users/{user_id}/coach-insight/speech")
+def api_user_coach_insight_speech(user_id: int, request: Request, body: dict[str, Any] | None = Body(default=None)):
+    _require_insight_conversation_member(request, user_id)
+    headers = {"Cache-Control": "private, no-store"}
+    payload = body or {}
+    try:
+        if set(payload) - {"text", "voice"}:
+            raise ValueError("Choose a conversation message and an available voice.")
+        audio = generate_insight_speech(user_id, payload.get("text"), payload.get("voice"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers=headers) from exc
+    except InsightConversationUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Voice playback is unavailable right now. Please try again.", headers=headers) from exc
+    return Response(content=audio, media_type="audio/mpeg", headers=headers)
 
 
 @api_v1.get("/users/{user_id}/education-plan/today")
