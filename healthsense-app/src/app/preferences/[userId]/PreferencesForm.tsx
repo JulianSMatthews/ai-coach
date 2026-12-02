@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { applyThemePreference, normalizeThemePreference, readStoredThemePreference } from "@/lib/theme";
 import { PILLARS } from "@/lib/pillars";
+import CoachVoicePreferences from "@/components/CoachVoicePreferences";
 
 type PreferencesFormProps = {
   userId: string;
@@ -108,6 +109,8 @@ export default function PreferencesForm({
           </div>
         </div>
       </section>
+
+      <CoachVoicePreferences key={userId} userId={userId} />
 
       <section className="rounded-[28px] border border-[var(--border)] bg-[var(--surface-muted)] p-5">
         <h3 className="text-xl font-semibold text-[var(--text-primary)]">Choose your pillars</h3>

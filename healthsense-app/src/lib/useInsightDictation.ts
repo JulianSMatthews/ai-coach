@@ -60,9 +60,9 @@ export function useInsightDictation(userId: string, onResult: (text: string) => 
     setStatus("connecting");
     try {
       if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "ios" && window.__healthsenseNativeMicrophoneReady !== true) {
-        throw new DictationUnavailableError("Open CoachSense in Safari to use the microphone, or type your message here.");
+        throw new DictationUnavailableError("Open CoachSense in Safari to use the microphone. You can still listen to your coach here.");
       }
-      if (!navigator.mediaDevices?.getUserMedia) throw new DictationUnavailableError("The microphone is unavailable here. You can type your message instead.");
+      if (!navigator.mediaDevices?.getUserMedia) throw new DictationUnavailableError("The microphone is unavailable here. You can still listen to your coach.");
       const controller = new AbortController();
       resources.current.controller = controller;
       const response = await fetch("/api/pillar-checkin", {
@@ -72,7 +72,7 @@ export function useInsightDictation(userId: string, onResult: (text: string) => 
       const credentials = await response.json().catch(() => null);
       assertActive();
       if (!response.ok || !credentials?.token || !credentials?.region || !credentials?.locale) {
-        throw new DictationUnavailableError("Voice input is unavailable right now. Please type your message instead.");
+        throw new DictationUnavailableError("Voice input is unavailable right now. You can still listen to your coach.");
       }
       const sdk = await import("microsoft-cognitiveservices-speech-sdk");
       assertActive();
@@ -103,12 +103,12 @@ export function useInsightDictation(userId: string, onResult: (text: string) => 
           if (message) reject(new DictationUnavailableError(message)); else resolve(value || "");
         };
         const cancel = () => finish("Listening stopped");
-        const timer = setTimeout(() => finish("I didn’t catch that. Tap Speak to try again, or type your message."), 45000);
+        const timer = setTimeout(() => finish("I didn’t catch that. Tap the microphone to try again. You can still listen to your coach."), 45000);
         resources.current.cancel = cancel;
         recognizer.recognizeOnceAsync((result) => {
           if (result.reason === sdk.ResultReason.RecognizedSpeech && result.text.trim()) finish(undefined, result.text.trim());
-          else finish("I didn’t catch that. Tap Speak to try again, or type your message.");
-        }, () => finish("Voice input could not connect. Please try again or type your message."));
+          else finish("I didn’t catch that. Tap the microphone to try again. You can still listen to your coach.");
+        }, () => finish("Voice input could not connect. Tap the microphone to try again. You can still listen to your coach."));
       });
       assertActive();
       release();
@@ -121,8 +121,8 @@ export function useInsightDictation(userId: string, onResult: (text: string) => 
       setStatus("idle");
       setTranscript("");
       setError(failure instanceof Error && failure.name === "NotAllowedError"
-        ? "Microphone access was denied. Allow it in your device settings, or type your message."
-        : failure instanceof DictationUnavailableError ? failure.message : "Voice input is unavailable. Please type your message instead.");
+        ? "Microphone access was denied. Allow it in your device settings. You can still listen to your coach."
+        : failure instanceof DictationUnavailableError ? failure.message : "Voice input is unavailable. You can still listen to your coach.");
     }
   };
 

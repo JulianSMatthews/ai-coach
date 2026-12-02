@@ -227,12 +227,12 @@ test('Stop, background and unmount during listening close recognition and ignore
   }
 });
 
-test('denied microphone access offers typed fallback without submitting a conversation message', async () => {
+test('denied microphone access offers listening fallback without submitting a conversation message', async () => {
   const denial = new Error('PRIVATE DEVICE DETAIL'); denial.name = 'NotAllowedError';
   const h = harness({ getMedia: async () => { throw denial; } });
   await h.voice.start();
   assert.equal(h.states[0], 'idle');
-  assert.match(h.states[2], /Microphone access was denied.*type your message/);
+  assert.match(h.states[2], /Microphone access was denied.*listen to your coach/);
   assert.doesNotMatch(h.states[2], /PRIVATE/);
   assert.equal(h.recognizers.length, 0);
   assert.deepEqual(h.results, []);
@@ -240,10 +240,10 @@ test('denied microphone access offers typed fallback without submitting a conver
   h.cleanup();
 });
 
-test('unsupported browsers and older native iOS shells offer typed input before requesting credentials', async () => {
+test('unsupported browsers and older native iOS shells offer listening instead before requesting credentials', async () => {
   for (const options of [{ microphoneUnavailable: true }, { nativeIOS: true }, { nativeIOS: true, microphoneReady: false }]) {
     const h = harness(options); await h.voice.start();
-    assert.match(h.states[2], /type your message/);
+    assert.match(h.states[2], /listen to your coach/);
     assert.equal(h.calls.length, 0);
     assert.equal(h.mediaRequests(), 0);
     assert.deepEqual(h.results, []);
@@ -251,11 +251,11 @@ test('unsupported browsers and older native iOS shells offer typed input before 
   }
 });
 
-test('unavailable credentials, silence, recognition failures and timeout release resources with a retry or typed option', async () => {
+test('unavailable credentials, silence, recognition failures and timeout release resources with a retry or listening option', async () => {
   const invalid = harness({ request: async () => ({ ok: false, json: async () => ({ detail: 'PRIVATE PROVIDER DETAIL' }) }) });
   await invalid.voice.start();
   assert.equal(invalid.mediaRequests(), 0);
-  assert.match(invalid.states[2], /type your message/);
+  assert.match(invalid.states[2], /listen to your coach/);
   assert.doesNotMatch(invalid.states[2], /PRIVATE/);
   invalid.cleanup();
   for (const mode of ['silence', 'failure', 'timeout']) {
@@ -265,7 +265,7 @@ test('unavailable credentials, silence, recognition failures and timeout release
     else [...h.timers.values()][0].fn();
     await running;
     assert.equal(h.states[0], 'idle');
-    assert.match(h.states[2], /type your message/);
+    assert.match(h.states[2], /listen to your coach/);
     assert.doesNotMatch(h.states[2], /PRIVATE/);
     assert.ok(h.streams.every(stream => stream.stopped));
     assert.equal(h.recognizers[0].closed, true);
