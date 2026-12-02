@@ -9,21 +9,21 @@ const { harness, STEP, SUMMARY, CONFIG, ACCENT_CONFIG } = require('./helpers/voi
 const conversations = h => h.calls.filter(call => call.url.endsWith('/conversation'));
 const speeches = h => h.calls.filter(call => call.url.endsWith('/speech'));
 
-test('the coach cue card shows only its heading and icon controls while keeping speech text private', async t => {
+test('the coach exposes only compact icon controls while keeping speech text private', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
   assert.doesNotMatch(h.text(), /You have a few small steps/);
-  for (const type of ['select', 'textarea', 'input', 'form']) assert.equal(h.nodes(type).length, 0, `No ${type} belongs on the voice card`);
+  for (const type of ['select', 'textarea', 'input', 'form']) assert.equal(h.nodes(type).length, 0, `No ${type} belongs in the voice controls`);
   assert.equal(h.roles().some(item => item.role === 'log'), false);
-  assert.deepEqual(h.buttons().map(item => item.label).sort(), ['Close conversation', 'Speak your message', 'Stop coach'].sort());
+  assert.deepEqual(h.buttons().map(item => item.label).sort(), ['Speak your message', 'Stop coach'].sort());
   await h.click('Speak your message');
   h.dictation.transcript = 'PRIVATE LIVE MICROPHONE TRANSCRIPT'; await h.update({});
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
   assert.doesNotMatch(h.text(), /PRIVATE LIVE MICROPHONE TRANSCRIPT/);
   await h.dictate('A PRIVATE QUESTION');
   assert.equal(JSON.parse(conversations(h).at(-1).options.body).message, 'A PRIVATE QUESTION');
   assert.doesNotMatch(h.text(), /A PRIVATE QUESTION|You have a few small steps/);
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
 });
 
 test('the coach uses the member voice and accent saved in Preferences without offering selectors', async t => {
@@ -33,7 +33,7 @@ test('the coach uses the member voice and accent saved in Preferences without of
   const h = harness({ storage, fetcher }); t.after(() => h.unmount()); await h.flush();
   assert.deepEqual(JSON.parse(speeches(h)[0].options.body), { userId: '42', text: SUMMARY, voice: 'sage', accent: 'en-US' });
   assert.equal(h.nodes('select').length, 0);
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
   h.unmount();
   const other = harness({ storage, fetcher, props: { userId: '43' } }); t.after(() => other.unmount()); await other.flush();
   assert.equal(JSON.parse(speeches(other)[0].options.body).voice, 'marin');
@@ -44,36 +44,33 @@ test('the coach uses the member voice and accent saved in Preferences without of
   assert.equal(JSON.parse(speeches(clean)[0].options.body).accent, 'en-GB');
 });
 
-test('the coach is an inline article inside the same app scroller as the concept cards', async t => {
-  const css = fs.readFileSync('src/app/globals.css', 'utf8');
-  for (const name of ['hs-home-panel-shell', 'hs-home-panel-scroll']) {
-    const rule = css.match(new RegExp(`\\.${name}\\s*\\{([^}]+)\\}`))?.[1] || '';
-    assert.match(rule, /contain:\s*layout paint/);
-    assert.match(rule, /transform:\s*translateZ\(0\)/);
-  }
+test('the coach controls remain inline without adding a white card or modal surface', async t => {
   const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY } : new Response('PRIVATE FAILURE', { status: 503 }) });
   t.after(() => h.unmount()); await h.flush();
-  const card = h.host('Coach insight');
-  assert.equal(card.element.type, 'article');
-  assert.equal(card.element.props.id, 'coach-insight-voice-card');
+  const controls = h.host('Coach insight controls');
+  assert.equal(controls.element.type, 'div');
+  assert.equal(controls.element.props.id, 'coach-insight-voice-controls');
   assert.equal(h.portalContainers.length, 0);
-  assert.equal(card.parentElement, h.appScroller);
-  assert.ok(h.document.body.contains(card));
-  assert.ok(h.appShell.contains(card));
-  assert.ok(h.appScroller.contains(card));
+  assert.equal(controls.parentElement, h.appScroller);
+  assert.ok(h.document.body.contains(controls));
+  assert.ok(h.appShell.contains(controls));
+  assert.ok(h.appScroller.contains(controls));
   assert.equal(h.roles().some(item => item.role === 'dialog'), false);
-  assert.equal(card.element.props['aria-modal'], undefined);
-  assert.ok(card.contains(h.host('Start coach')));
+  assert.equal(controls.element.props['aria-modal'], undefined);
+  assert.ok(controls.contains(h.host('Try again')));
+  assert.equal(h.nodes('article').length, 0);
+  assert.equal(h.nodes('h2').length, 0);
+  assert.equal(h.nodes('header').length, 0);
+  assert.ok(!h.buttons().some(button => /Close conversation|Back to concepts/.test(button.label)));
   const error = h.roleHost('alert');
-  assert.ok(error && card.contains(error));
-  assert.ok(h.appScroller.contains(error));
-  const cardCss = fs.readFileSync('src/components/InsightConversationCard.module.css', 'utf8');
-  assert.doesNotMatch(cardCss, /position:\s*fixed|\.backdrop\b/);
-  assert.deepEqual(h.bodyOverflowWrites, [], 'An inline cue card never locks page scrolling');
-  assert.equal(h.visibleText(), 'Coach insight', 'Errors remain accessible through the icon without adding paragraphs to the cue card');
+  assert.ok(error && controls.contains(error));
+  const controlsCss = fs.readFileSync('src/components/InsightConversationCard.module.css', 'utf8');
+  assert.doesNotMatch(controlsCss, /position:\s*fixed|\.backdrop\b|\.card\b/);
+  assert.deepEqual(h.bodyOverflowWrites, []);
+  assert.equal(h.visibleText(), '', 'Errors remain accessible without adding visible paragraphs');
 });
 
-test('server rendering emits the native inline cue card without requiring a DOM', () => {
+test('server rendering emits compact icon controls without requiring a DOM', () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
   const modules = new Map();
@@ -94,16 +91,16 @@ test('server rendering emits the native inline cue card without requiring a DOM'
     return exports;
   }
   const Card = load('src/components/InsightConversationCard.tsx').default;
-  const markup = renderToStaticMarkup(React.createElement(Card, { userId: '42', steps: [STEP], onClose() {} }));
-  assert.match(markup, /<article\b[^>]*id="coach-insight-voice-card"/);
-  assert.match(markup, /aria-label="Coach insight"/);
-  assert.doesNotMatch(markup, /role="dialog"|aria-modal=|<select\b|<textarea\b|You have a few small steps/);
+  const markup = renderToStaticMarkup(React.createElement(Card, { userId: '42', steps: [STEP] }));
+  assert.match(markup, /<div\b[^>]*id="coach-insight-voice-controls"/);
+  assert.match(markup, /aria-label="Coach insight controls"/);
+  assert.doesNotMatch(markup, /<article\b|<h[1-6]\b|role="dialog"|aria-modal=|<select\b|<textarea\b|You have a few small steps/);
 });
 
-test('opening the voice card combines existing step references, speaks once and never opens the microphone', async t => {
+test('starting the coach combines existing step references, speaks once and never opens the microphone', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.nodes('article').length, 1);
-  assert.equal(h.host('Coach insight').element.props.id, 'coach-insight-voice-card');
+  assert.equal(h.nodes('article').length, 0);
+  assert.equal(h.host('Coach insight controls').element.props.id, 'coach-insight-voice-controls');
   assert.equal(h.roles().some(item => item.role === 'dialog'), false);
   assert.equal(JSON.parse(speeches(h).at(-1).options.body).text, SUMMARY);
   assert.doesNotMatch(h.text(), /You have a few small steps/);
@@ -116,7 +113,7 @@ test('opening the voice card combines existing step references, speaks once and 
   assert.equal(h.audio[0].playCalls, 1);
   assert.equal(h.dictation.starts, 0);
   assert.equal(JSON.parse(speeches(h)[0].options.body).accent, undefined, 'Legacy configuration retains the original speech request shape');
-  assert.match(h.text(), /Coach insight/);
+  assert.equal(h.visibleText(), '');
   assert.doesNotMatch(h.text(), /Let.s bring it together/);
   assert.equal(h.field('Stop coach')['aria-pressed'], true);
 });
@@ -125,7 +122,7 @@ test('the blue coach circle pauses and starts the current guidance without gener
   const h = harness(); t.after(() => h.unmount()); await h.flush();
   assert.equal(h.field('Stop coach')['aria-pressed'], true);
   assert.ok(h.host('Stop coach').element.type === 'button');
-  assert.match(h.field('Stop coach').className, /orbFrame/, 'The blue orb itself is the control');
+  assert.match(h.field('Stop coach').className, /coachButton/, 'The existing blue circle is the control');
   assert.equal(h.field('Stop coach')['data-state'], 'speaking');
   await h.click('Stop coach');
   assert.equal(h.field('Start coach')['aria-pressed'], false);
@@ -257,7 +254,7 @@ test('Strict Mode effect replay preserves the opening tap audio approval while c
   assert.equal(speeches(h).length, 1);
 });
 
-test('spoken replies restore playback routing after recording and close restores the original audio session', async () => {
+test('spoken replies restore playback routing after recording and unmount restores the original audio session', async () => {
   const h = harness({ strictGesture: true, primeAudio: true });
   await h.flush();
   assert.equal(h.audioSession.type, 'playback');
@@ -267,9 +264,8 @@ test('spoken replies restore playback routing after recording and close restores
   assert.equal(h.audioSession.type, 'playback');
   assert.equal(h.audio.length, 1);
   assert.ok(h.buttons().some(button => button.label === 'Stop coach'));
-  await h.click('Close conversation');
-  assert.equal(h.audioSession.type, 'auto');
   h.unmount();
+  await h.flush();
   assert.equal(h.audioSession.type, 'auto');
 });
 
@@ -303,13 +299,12 @@ test('microphone starts only on explicit choice and a recognised message becomes
 
 test('the inline controls leave normal keyboard navigation and outside focus available', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.globalListenerCount('keydown'), 0, 'The card does not install a global focus trap or Escape handler');
+  assert.equal(h.globalListenerCount('keydown'), 0, 'The controls do not install a global focus trap or Escape handler');
   h.previousFocus.focus();
   assert.equal((await h.keydown('Tab')).prevented, false);
   assert.equal((await h.keydown('Tab', true)).prevented, false);
   assert.equal((await h.keydown('Escape')).prevented, false);
   assert.equal(h.document.activeElement, h.previousFocus);
-  assert.equal(h.closed(), 0);
   for (const control of h.nodes('button')) {
     assert.ok(control.tabIndex === undefined || control.tabIndex >= 0);
     assert.equal(control.onKeyDown, undefined, 'Native buttons retain standard keyboard activation');
@@ -317,16 +312,14 @@ test('the inline controls leave normal keyboard navigation and outside focus ava
   assert.deepEqual(h.bodyOverflowWrites, []);
 });
 
-test('closing and unmounting stop audio and revoke its URL without changing page scroll or restoring modal focus', async () => {
+test('unmounting stops audio and revokes its URL without changing page scroll or focus', async () => {
   const h = harness(); await h.flush();
-  await h.click('Close conversation');
-  assert.equal(h.closed(), 1);
   h.unmount();
   assert.ok(h.audio[0].paused);
   assert.ok(h.revoked.includes(h.created[0].value));
   assert.equal(h.document.body.style.overflow, '');
   assert.deepEqual(h.bodyOverflowWrites, []);
-  assert.equal(h.previousFocus.focused, 0, 'The parent owns return focus when it restores the concept cards');
+  assert.equal(h.previousFocus.focused, 0, 'No card navigation or modal focus restoration occurs');
 });
 
 test('unmounting aborts pending guidance and ignores late responses without audio or state updates', async () => {
@@ -380,7 +373,7 @@ test('unavailable speech keeps private guidance available for explicit retry wit
   assert.doesNotMatch(h.text(), /You have a few small steps/);
   assert.doesNotMatch(h.text(), /PRIVATE PROVIDER FAILURE/);
   assert.equal(h.audio.reduce((count, item) => count + item.playCalls, 0), 0);
-  await h.click('Start coach');
+  await h.click('Try again');
   assert.equal(speeches(h).length, 2);
   assert.equal(conversations(h).length, 1);
   assert.equal(h.audio.length, 1);
@@ -410,15 +403,16 @@ test('no existing small steps speaks a starting instruction without generating a
   assert.match(JSON.parse(speeches(h)[0].options.body).text, /open a concept in Insights and select Get small step/);
   assert.equal(h.audio.length, 1);
   assert.equal(h.audio[0].playCalls, 1, 'The opening tap authorises spoken instructions even with no cached steps');
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
   assert.ok(h.buttons().some(button => button.label === 'Stop coach' && !button.disabled));
   assert.equal(h.buttons().some(button => button.label === 'Speak your message'), false);
   assert.throws(() => h.field('Your message'), /Missing field/);
   assert.equal(h.calls.some(call => call.url.includes('/pillar-progress/coaching')), false);
   assert.equal(h.nodes('select').length, 0);
   assert.equal(h.dictation.starts, 0);
-  await h.click('Close conversation');
-  assert.equal(h.closed(), 1);
+  await h.click('Stop coach');
+  assert.equal(h.field('Start coach')['aria-pressed'], false);
+  assert.ok(h.audio[0].paused);
 });
 
 test('summary-only mode speaks the existing steps without exposing microphone or message controls', async t => {
@@ -467,21 +461,21 @@ test('existing server-cached steps restore a conversation after browser session 
   assert.equal(conversations(h).length, 1);
   assert.deepEqual(JSON.parse(conversations(h)[0].options.body).steps, recovered.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
   assert.equal(speeches(h).length, 1);
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
   await h.click('Speak your message'); await h.dictate('Which fits my morning?');
   assert.deepEqual(JSON.parse(conversations(h)[1].options.body).steps, JSON.parse(conversations(h)[0].options.body).steps);
   assert.equal(h.calls.filter(call => call.url.includes('/pillar-progress/coaching')).length, 0, 'Only existing steps are recovered; untouched concepts are never generated');
 });
 
-test('failed spoken starting instructions show an error and allow Play to retry without any model generation', async t => {
+test('failed spoken starting instructions expose retry without any model generation', async t => {
   let attempts = 0;
   const h = harness({ props: { steps: [] }, fetcher: async url => url.includes('voice-config') ? CONFIG : url.includes('conversation-steps') ? { steps: [] }
     : ++attempts === 1 ? new Response('PRIVATE AUDIO FAILURE', { status: 503 }) : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
   t.after(() => h.unmount()); await h.flush();
   assert.ok(h.roleHost('alert'));
   assert.doesNotMatch(h.text(), /PRIVATE AUDIO FAILURE/);
-  assert.ok(h.buttons().some(button => button.label === 'Start coach' && !button.disabled));
-  await h.click('Start coach');
+  assert.ok(h.buttons().some(button => button.label === 'Try again' && !button.disabled));
+  await h.click('Try again');
   assert.equal(speeches(h).length, 2);
   assert.equal(JSON.parse(speeches(h)[0].options.body).text, JSON.parse(speeches(h)[1].options.body).text);
   assert.equal(conversations(h).length, 0);
@@ -490,7 +484,7 @@ test('failed spoken starting instructions show an error and allow Play to retry 
   assert.equal(h.pendingTimers(), 0);
 });
 
-test('an empty card with unavailable speech announces its limitation accessibly and exposes no transcript', async t => {
+test('empty controls with unavailable speech announce the limitation accessibly and expose no transcript', async t => {
   const h = harness({ props: { steps: [] }, fetcher: async url => url.includes('voice-config') ? { ...CONFIG, speech_available: false } : { steps: [] } });
   t.after(() => h.unmount()); await h.flush();
   assert.match(h.text(), /Voice playback is unavailable right now/);
@@ -503,14 +497,14 @@ test('a stalled configuration request times out visibly and can be retried', asy
   const h = harness({ fetcher: async url => url.includes('voice-config') && ++attempts === 1 ? new Promise(() => {})
     : url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY } : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
   t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.visibleText(), 'Coach insight');
+  assert.equal(h.visibleText(), '');
   await h.advanceTime(44999);
   assert.equal(h.roleHost('alert'), undefined);
   await h.advanceTime(1);
   assert.ok(h.roleHost('alert'));
   assert.ok(h.calls[0].options.signal.aborted);
   assert.ok(h.buttons().some(button => button.label === 'Try again' && !button.disabled));
-  assert.equal(h.visibleText(), 'Coach insight', 'Loading and retry states preserve the text-free card');
+  assert.equal(h.visibleText(), '', 'Loading and retry states preserve the icon-only controls');
   assert.equal(conversations(h).length, 0);
   await h.click('Try again');
   assert.equal(JSON.parse(speeches(h).at(-1).options.body).text, SUMMARY);
@@ -545,7 +539,7 @@ test('a stalled source lookup ends with actionable feedback without generating a
   assert.ok(h.buttons().some(button => button.label === 'Try again' && !button.disabled));
 });
 
-test('a stalled speech body keeps the summary and restores Play after its request timeout', async t => {
+test('a stalled speech body keeps the summary and restores retry after its request timeout', async t => {
   let speechAttempts = 0;
   const pending = new ReadableStream({ start() {} });
   const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY }
@@ -558,8 +552,8 @@ test('a stalled speech body keeps the summary and restores Play after its reques
   assert.ok(speeches(h)[0].options.signal.aborted);
   assert.equal(JSON.parse(speeches(h).at(-1).options.body).text, SUMMARY);
   assert.doesNotMatch(h.text(), /You have a few small steps/);
-  assert.equal(h.buttons().find(button => button.label === 'Start coach').disabled, false);
-  await h.click('Start coach');
+  assert.equal(h.buttons().find(button => button.label === 'Try again').disabled, false);
+  await h.click('Try again');
   assert.equal(speeches(h).length, 2);
   assert.equal(conversations(h).length, 1);
   assert.equal(h.pendingTimers(), 0);
@@ -572,9 +566,9 @@ test('a media play promise that never settles becomes retryable after ten second
   assert.equal(h.roleHost('alert'), undefined);
   await h.advanceTime(1);
   assert.match(h.text(), /Audio did not start/);
-  assert.equal(h.buttons().find(button => button.label === 'Start coach').disabled, false);
+  assert.equal(h.buttons().find(button => button.label === 'Try again').disabled, false);
   assert.ok(h.audio[0].paused);
-  h.setPendingAudio(false); await h.click('Start coach');
+  h.setPendingAudio(false); await h.click('Try again');
   assert.match(h.text(), /Speaking to you/);
   assert.equal(speeches(h).length, 1, 'The generated audio remains available for the explicit retry');
   assert.equal(h.pendingTimers(), 0);
@@ -603,4 +597,91 @@ test('returning after a hidden summary gives an explicit Play instruction withou
   assert.match(h.text(), /guidance is ready.*blue circle/i);
   await h.click('Start coach');
   assert.equal(speeches(h).length, 1);
+});
+
+test('new small steps remain silent until the next explicit Start and replace empty starting instructions', async t => {
+  const h = harness({ props: { steps: [] } });
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(conversations(h).length, 0);
+  assert.equal(speeches(h).length, 1);
+  assert.match(JSON.parse(speeches(h)[0].options.body).text, /open a concept in Insights/);
+  const callsBeforeStep = h.calls.length;
+  await h.update({ steps: [STEP] });
+  assert.equal(h.calls.length, callsBeforeStep, 'Making a step available does not automatically ask AI or interrupt speech');
+  assert.equal(h.audio[0].paused, false);
+  assert.equal(h.field('Stop coach')['data-state'], 'speaking');
+  h.audio[0].end(); await h.flush();
+  await h.click('Start coach');
+  assert.equal(conversations(h).length, 1);
+  assert.deepEqual(JSON.parse(conversations(h)[0].options.body).steps, [
+    { pillarKey: STEP.pillarKey, conceptKey: STEP.conceptKey, guidanceGeneratedAt: STEP.guidanceGeneratedAt },
+  ]);
+  assert.equal(speeches(h).length, 2);
+  assert.equal(JSON.parse(speeches(h)[1].options.body).text, SUMMARY);
+  assert.equal(h.calls.filter(call => call.url.includes('conversation-steps')).length, 1, 'The new supplied step does not require another fallback lookup');
+  assert.equal(h.calls.some(call => call.url.includes('/pillar-progress/coaching')), false);
+});
+
+test('changed step references refresh only on explicit restart and unchanged reordered references reuse the current summary', async t => {
+  const h = harness();
+  t.after(() => h.unmount()); await h.flush();
+  const extra = { ...STEP, pillarKey: 'recovery', conceptKey: 'sleep_quality', label: 'Sleep quality' };
+  await h.update({ steps: [STEP, extra] });
+  assert.equal(conversations(h).length, 1);
+  assert.equal(speeches(h).length, 1);
+  assert.equal(h.audio[0].paused, false);
+  await h.click('Stop coach');
+  await h.click('Start coach');
+  assert.equal(conversations(h).length, 2);
+  assert.deepEqual(JSON.parse(conversations(h)[1].options.body).steps, [STEP, extra].map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
+  assert.equal(speeches(h).length, 2);
+  await h.update({ steps: [extra, STEP] });
+  await h.click('Stop coach');
+  await h.click('Start coach');
+  assert.equal(conversations(h).length, 2, 'Reordering the same saved steps does not generate another summary');
+  assert.equal(speeches(h).length, 2, 'Resume reuses the prepared audio');
+});
+
+test('the circle reports thinking, speaking, listening and idle state without exposing extra visible content', async t => {
+  let finishConfig;
+  const h = harness({ fetcher: async url => url.includes('voice-config') ? new Promise(resolve => { finishConfig = resolve; })
+    : url.endsWith('/conversation') ? { text: SUMMARY } : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.field('Stop coach')['data-state'], 'thinking');
+  assert.equal(h.field('Stop coach')['aria-busy'], true);
+  finishConfig(CONFIG); await h.flush();
+  assert.equal(h.field('Stop coach')['data-state'], 'speaking');
+  assert.equal(h.field('Stop coach')['aria-busy'], false);
+  await h.click('Speak your message');
+  assert.equal(h.field('Stop coach')['data-state'], 'listening');
+  assert.equal(h.field('Stop coach')['aria-pressed'], true);
+  await h.click('Stop coach');
+  assert.equal(h.field('Start coach')['data-state'], 'idle');
+  assert.equal(h.field('Start coach')['aria-pressed'], false);
+  assert.equal(h.visibleText(), '');
+  assert.equal(h.nodes('article').length, 0);
+});
+
+test('microphone failure leaves coach playback usable and retries recording only through its own icon', async t => {
+  const h = harness();
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Speak your message');
+  h.dictation.active = false;
+  h.dictation.status = 'error';
+  h.dictation.error = 'Microphone access was declined. Allow microphone access and try again.';
+  await h.update({});
+  assert.equal(h.field('Start coach')['data-error'], false);
+  assert.equal(h.field('Retry microphone')['data-error'], true);
+  assert.ok(h.roleHost('alert'));
+  assert.equal(h.visibleText(), '');
+  await h.click('Start coach');
+  assert.equal(h.audio[0].playCalls, 2);
+  assert.equal(h.dictation.starts, 1, 'Replaying guidance never retries microphone access');
+  assert.equal(conversations(h).length, 1, 'Microphone denial does not regenerate the coaching summary');
+  assert.equal(JSON.parse(speeches(h).at(-1).options.body).text, SUMMARY);
+  await h.click('Retry microphone');
+  assert.equal(h.dictation.starts, 2);
+  assert.equal(h.audio[0].paused, true);
+  assert.equal(h.field('Stop coach')['data-state'], 'listening');
+  assert.equal(h.visibleText(), '');
 });

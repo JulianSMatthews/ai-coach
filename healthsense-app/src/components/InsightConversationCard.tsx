@@ -28,26 +28,28 @@ function validSources(value: unknown): value is { steps: InsightConversationStep
     new Set(value.steps.map((step) => `${step.pillarKey}:${step.conceptKey}`)).size === value.steps.length;
 }
 
-function Icon({ name }: { name: "play" | "pause" | "replay" | "mic" | "stop" | "send" }) {
+function contextSignature(steps: { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string }[]) {
+  return JSON.stringify(steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => [pillarKey, conceptKey, guidanceGeneratedAt]).sort());
+}
+
+function Icon({ name }: { name: "wave" | "replay" | "mic" | "stop" }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {name === "play" ? <path d="m9 5 11 7-11 7V5Z" fill="currentColor" stroke="none" /> : null}
-    {name === "pause" ? <><path d="M8 5v14M16 5v14" strokeWidth="3" /></> : null}
+    {name === "wave" ? <path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4" /> : null}
     {name === "replay" ? <><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6" /></> : null}
     {name === "mic" ? <><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8" /></> : null}
     {name === "stop" ? <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /> : null}
-    {name === "send" ? <path d="m5 12 7-7 7 7M12 5v15" /> : null}
   </svg>;
 }
 
-export default function InsightConversationCard({ userId, steps, onClose, interactive = true, audioChannel }: {
+export default function InsightConversationCard({ userId, steps, interactive = true, audioChannel }: {
   userId: string;
   steps: InsightConversationStep[];
-  onClose: () => void;
   interactive?: boolean;
   audioChannel?: InsightAudioChannel | null;
 }) {
-  // Freeze the selected saved/opened steps for this conversation.
-  const [initialContext] = useState(() => steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
+  // Keep the conversation stable while speaking; newly opened steps are picked
+  // up only when the member explicitly starts the coach again.
+  const [initialContext, setInitialContext] = useState(() => steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
   const [context, setContext] = useState(initialContext);
   const [config, setConfig] = useState<VoiceConfig | null>(null);
   const [voice, setVoice] = useState("marin");
@@ -67,13 +69,11 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const speechRun = useRef(0);
   const conversationRequest = useRef<AbortController | null>(null);
   const mounted = useRef(false);
-  const onCloseRef = useRef(onClose);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const accentRef = useRef("en-GB");
   const accentSupportedRef = useRef(false);
   const pendingMessageRef = useRef<string | null>(null);
   const failedMessageRef = useRef<string | null>(null);
-  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
   const releaseAudio = useCallback(() => {
     speechRun.current += 1;
@@ -220,14 +220,6 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const dictation = useInsightDictation(userId, (text) => { void sendMessage(text); });
   useEffect(() => { stopDictationRef.current = dictation.stop; }, [dictation.stop]);
 
-  const closeConversation = useCallback(() => {
-    conversationRequest.current?.abort();
-    stopDictationRef.current?.();
-    stopPlayback();
-    channelRef.current?.dispose();
-    onCloseRef.current();
-  }, [stopPlayback]);
-
   useEffect(() => {
     mounted.current = true;
     coachButtonRef.current?.focus({ preventScroll: true });
@@ -333,8 +325,25 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const busy = loading || sending;
   const coachActive = loading || sending || playback === "preparing" || playback === "playing" || dictation.active;
   const coachPreparing = loading || sending || playback === "preparing" || dictation.status === "connecting";
-  const coachLabel = coachActive ? "Stop coach" : "Start coach";
-  const coachControlDisabled = !coachActive && Boolean(config && !config.speech_available && !error);
+  const refreshContext = () => {
+    const next = steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt }));
+    if (contextSignature(next) === contextSignature(initialContext)) return false;
+    stopPlayback();
+    const channel = channelRef.current || createInsightAudioChannel();
+    channelRef.current = channel;
+    channel?.unlock();
+    setContext(next);
+    setMessages([]);
+    setInitialContext(next);
+    setLoading(true);
+    setPrepared(false);
+    setError(null);
+    setAudioError(null);
+    setNotice(null);
+    setCoachStopped(false);
+    failedMessageRef.current = null;
+    return true;
+  };
   const onCoachToggle = () => {
     if (coachActive) {
       conversationRequest.current?.abort();
@@ -353,6 +362,8 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       setSending(false);
       setCoachStopped(true);
       setNotice(null);
+    } else if (refreshContext()) {
+      return;
     } else if (!prepared) {
       const channel = channelRef.current || createInsightAudioChannel();
       channelRef.current = channel;
@@ -367,14 +378,13 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const orbState = dictation.status === "listening" ? "listening" : busy || playback === "preparing" || dictation.status === "connecting" ? "thinking" : playback === "playing" ? "speaking" : "idle";
   const status = coachStopped ? "Coach stopped" : dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? !config ? "Connecting your voice…" : context.length ? "Bringing your small steps together…" : "Finding your small steps…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : "Open a small step to begin";
 
-  const failure = error || audioError || dictation.error || (!loading && config && !config.speech_available ? "Voice playback is unavailable right now." : null);
+  const coachFailure = error || audioError || (!loading && config && !config.speech_available ? "Voice playback is unavailable right now." : null);
+  const failure = coachFailure || dictation.error;
+  const coachLabel = coachActive ? "Stop coach" : coachFailure ? "Try again" : "Start coach";
+  const microphoneLabel = dictation.active ? "Stop listening" : dictation.error ? "Retry microphone" : "Speak your message";
   const retryCoach = () => {
-    if (dictation.error) {
-      stopPlayback();
-      setCoachStopped(false);
-      setNotice(null);
-      void dictation.start();
-    } else if (failedMessageRef.current) {
+    if (refreshContext()) return;
+    if (failedMessageRef.current) {
       void sendMessage(failedMessageRef.current);
     } else if (prepared && config?.speech_available && latest) {
       void playText(latest, voice);
@@ -387,26 +397,18 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   };
 
   return (
-    <article id="coach-insight-voice-card" aria-label="Coach insight" aria-describedby="insight-conversation-disclosure" className={styles.card}>
-      <header className={styles.header}>
-        <h2 className={styles.title}>Coach insight</h2>
-        <button type="button" aria-label="Close conversation" title="Back to concepts" className={styles.close} onClick={closeConversation}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg></button>
-      </header>
-      <div className={styles.voiceArea}>
-        <button ref={coachButtonRef} type="button" className={styles.orbFrame} data-state={orbState} data-error={Boolean(failure)} aria-label={coachLabel} aria-pressed={coachActive} aria-busy={coachPreparing} disabled={coachControlDisabled} onClick={onCoachToggle}>
-          <span className={styles.orbHalo} aria-hidden="true" /><span className={styles.orb} aria-hidden="true" /><span className={styles.orbControl} aria-hidden="true"><Icon name={coachActive ? "stop" : "play"} /></span>
-        </button>
-        <p role="status" className="sr-only">{notice || status}</p>
-        <p id="insight-conversation-disclosure" className="sr-only">AI-generated voice</p>
-        {failure ? <p role="alert" className="sr-only">{failure}</p> : null}
-        <div className={styles.controls}>
-        {failure ? <button type="button" className={styles.iconButton} aria-label="Try again" title="Try again" disabled={busy} onClick={retryCoach}><Icon name="replay" /></button> : null}
-        {interactive && messages.length ? <button type="button" aria-label={dictation.active ? "Stop listening" : "Speak your message"} title={dictation.active ? "Stop listening" : "Speak your message"} aria-pressed={dictation.active} className={`${styles.iconButton} ${dictation.active ? styles.micActive : ""}`} disabled={busy} onClick={() => {
-          if (dictation.active) dictation.stop();
-          else { stopPlayback(); setCoachStopped(false); setNotice(null); void dictation.start(); }
-        }}><Icon name={dictation.active ? "stop" : "mic"} /></button> : null}
-        </div>
-      </div>
-    </article>
+    <div id="coach-insight-voice-controls" aria-label="Coach insight controls" className={styles.controls}>
+      <button ref={coachButtonRef} type="button" className={styles.coachButton} data-state={orbState} data-error={Boolean(coachFailure)} aria-label={coachLabel} title={coachLabel} aria-describedby="insight-conversation-disclosure" aria-pressed={coachActive} aria-busy={coachPreparing} onClick={coachFailure && !coachActive ? retryCoach : onCoachToggle}>
+        <span className={styles.activeRing} aria-hidden="true" />
+        <Icon name={coachActive ? "stop" : coachFailure ? "replay" : "wave"} />
+      </button>
+      {interactive && messages.length ? <button type="button" aria-label={microphoneLabel} title={microphoneLabel} aria-pressed={dictation.active} data-error={Boolean(dictation.error)} className={`${styles.iconButton} ${dictation.active ? styles.micActive : ""}`} disabled={busy} onClick={() => {
+        if (dictation.active) dictation.stop();
+        else { stopPlayback(); setCoachStopped(false); setNotice(null); void dictation.start(); }
+      }}><Icon name={dictation.active ? "stop" : "mic"} /></button> : null}
+      <p role="status" className="sr-only">{notice || status}</p>
+      <p id="insight-conversation-disclosure" className="sr-only">AI-generated voice</p>
+      {failure ? <p role="alert" className="sr-only">{failure}</p> : null}
+    </div>
   );
 }

@@ -53,6 +53,7 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
     key: index => [...storageValues.keys()][index] ?? null,
     get length() { return storageValues.size; },
   };
+  const voiceLifecycles = { mounts: 0, unmounts: 0 };
   const timers = new Map();
   let clock = 0, nextTimer = 1;
   const schedule = (fn, delay = 0) => { const id = nextTimer++; timers.set(id, { fn, due: clock + delay }); return id; };
@@ -109,9 +110,11 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       require(name) {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
-        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps, onClose }) {
-          return require('react/jsx-runtime').jsx('article', { id: 'coach-insight-voice-card', 'aria-label': 'Coach insight', 'data-user-id': userId, 'data-steps': steps,
-            children: require('react/jsx-runtime').jsx('button', { 'aria-label': 'Close conversation', title: 'Back to concepts', onClick: onClose }) });
+        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps }) {
+          const [playing, setPlaying] = react.useState(true);
+          react.useEffect(() => { voiceLifecycles.mounts++; return () => { voiceLifecycles.unmounts++; }; }, []);
+          return require('react/jsx-runtime').jsx('div', { id: 'coach-insight-voice-controls', 'aria-label': 'Coach insight controls', 'data-user-id': userId, 'data-steps': steps,
+            children: require('react/jsx-runtime').jsx('button', { 'aria-label': playing ? 'Stop coach' : 'Start coach', 'aria-pressed': playing, onClick: () => setPlaying(value => !value) }) });
         } };
         if (name.startsWith('@/')) {
           const target = path.join('src', name.slice(2));
@@ -184,7 +187,7 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
     throw new Error('Component did not settle');
   };
   return {
-    calls, renders, flush, text: () => text(tree).replace(/\s+/g, ' ').trim(), updatesAfterUnmount: () => updatesAfterUnmount,
+    calls, renders, voiceLifecycles, flush, text: () => text(tree).replace(/\s+/g, ' ').trim(), updatesAfterUnmount: () => updatesAfterUnmount,
     rows: () => all(tree, node => node.type === 'article').map(node => ({
       label: node.props['aria-label'], text: text(node), className: node.props.className,
       description: node.props['aria-roledescription'],
@@ -200,8 +203,14 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
     sections: () => all(tree, node => node.props?.className?.split(' ').includes('guidance-reveal')).map(canonical),
     roles: () => all(tree, node => node.props?.role).map(node => node.props.role),
     conversation: () => {
-      const card = all(tree, node => node.type === 'article' && node.props.id === 'coach-insight-voice-card' && node.props['aria-label'] === 'Coach insight')[0];
-      return card ? { userId: card.props['data-user-id'], steps: JSON.parse(JSON.stringify(card.props['data-steps'])) } : null;
+      const controls = all(tree, node => node.type === 'div' && node.props.id === 'coach-insight-voice-controls' && node.props['aria-label'] === 'Coach insight controls')[0];
+      return controls ? { userId: controls.props['data-user-id'], steps: JSON.parse(JSON.stringify(controls.props['data-steps'])) } : null;
+    },
+    voiceToolbarButtons: () => {
+      const toolbar = all(tree, node => node.type === 'div' &&
+        all(node, child => child.props?.id === 'coach-insight-voice-controls').length &&
+        all(node, child => child.type === 'button' && child.props['aria-label'] === 'Refresh insights').length).at(-1);
+      return toolbar ? all(toolbar, child => child.type === 'button').map(child => child.props['aria-label']) : [];
     },
     buttons: () => all(tree, node => node.type === 'button').map(node => ({
       label: node.props['aria-label'] || text(node).trim(), disabled: Boolean(node.props.disabled), current: node.props['aria-current'],
@@ -212,7 +221,7 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       const section = all(tree, node => node.props?.['aria-label'] === 'Concept insights')[0];
       const scroller = all(tree, node => node.props?.['aria-label'] === 'Concept cards')[0];
       return {
-        exists: Boolean(scroller),
+        exists: Boolean(scroller), host: scroller?.host,
         description: section?.props['aria-roledescription'], role: scroller?.props.role,
         tabIndex: scroller?.props.tabIndex, className: scroller?.props.className,
         offsets: scroller?.host.children.map(card => card.offsetLeft),
@@ -273,7 +282,7 @@ function harness(reviewRequest = async () => sample(), coachRequest = async body
 }
 const coachingCalls = h => h.calls.filter(call => call.url === '/api/pillar-progress/coaching');
 
-test('voice conversation opens with existing Tagged and explicitly generated steps without generating other concepts', async t => {
+test('voice starts from the header using only existing Tagged and explicitly generated steps', async t => {
   const data = sample();
   const saved = { pillar_key: 'recovery', concept_key: 'sleep_quality', label: 'Sleep quality', score: 10,
     status: 'off_track', is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
@@ -283,79 +292,73 @@ test('voice conversation opens with existing Tagged and explicitly generated ste
   t.after(() => h.unmount()); await h.flush();
   assert.equal(coachingCalls(h).length, 0);
   await h.click('Get small step', 'Concept 1: off track');
-  assert.equal(coachingCalls(h).length, 1);
+  const rows = h.rows();
+  const carouselHost = h.carousel().host;
   await h.click('Talk through small steps');
   assert.deepEqual(h.conversation(), { userId: '42', steps: [
     { pillarKey: 'recovery', conceptKey: 'sleep_quality', guidanceGeneratedAt: saved.saved_guidance.generated_at, label: 'Sleep quality' },
     { pillarKey: 'purpose', conceptKey: 'concept_1', guidanceGeneratedAt: '2026-11-18T10:00:00Z', label: 'Concept 1' },
   ] });
   assert.equal(coachingCalls(h).length, 1);
-  assert.equal(h.calls.filter(call => call.url.endsWith('/conversation')).length, 0, 'The card owns explicit conversation generation');
-  assert.deepEqual(h.rows().map(row => row.label), ['Coach insight']);
-  assert.equal(h.carousel().exists, false, 'Voice replaces the concept carousel in its existing area');
+  assert.equal(h.calls.filter(call => call.url.endsWith('/conversation')).length, 0, 'The voice controls own explicit conversation generation');
+  assert.deepEqual(h.rows(), rows, 'Voice leaves the visible concept cards and small steps unchanged');
+  assert.equal(h.carousel().host, carouselHost, 'The concept carousel stays mounted');
+  assert.equal(h.carousel().description, 'carousel');
   assert.equal(h.roles().includes('dialog'), false);
-  assert.ok(!h.buttons().some(button => /^(Previous concept|Next concept|Show Concept)/.test(button.label)));
-  await h.click('Close conversation');
-  assert.equal(h.conversation(), null);
-  assert.equal(h.carousel().exists, true);
-  assert.equal(h.focusedButton(), 'Talk through small steps');
+  assert.ok(h.buttons().some(button => button.label === 'Stop coach' && button.pressed));
+  assert.deepEqual(h.voiceToolbarButtons(), ['Stop coach', 'Refresh insights'], 'The voice control replaces the original icon beside Refresh');
+  assert.ok(!h.buttons().some(button => /Close conversation|Back to concepts/.test(button.label)));
+  for (const label of ['Previous concept', 'Next concept', 'Show Concept 1', 'Show Concept 2']) assert.ok(h.buttons().some(button => button.label === label));
 });
 
-test('opening a voice card without an existing step never pre-generates the suggested concepts', async t => {
-  const h = harness(async () => sample());
+test('starting voice without existing guidance never generates suggested concepts and a member change removes the session', async t => {
+  const h = harness(async url => sample({ userId: Number(new URL(url, 'https://app.test').searchParams.get('userId')) }));
   t.after(() => h.unmount()); await h.flush();
+  const rows = h.rows();
   await h.click('Talk through small steps');
   assert.deepEqual(h.conversation(), { userId: '42', steps: [] });
-  assert.equal(h.buttons().find(button => button.label === 'Talk through small steps').pressed, true);
+  assert.deepEqual(h.rows(), rows);
   assert.equal(coachingCalls(h).length, 0);
   assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 0 });
   await h.update({ userId: '43' });
-  assert.equal(h.conversation(), null, 'A member change removes the previous conversation card');
-  assert.equal(h.buttons().some(button => button.label === 'Talk through small steps' && button.pressed), false);
+  assert.equal(h.conversation(), null);
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 1 });
+  assert.ok(h.buttons().some(button => button.label === 'Talk through small steps'));
 });
 
-test('closing the inline coach restores the selected concept, scroll and cached small step without generation', async t => {
+test('pausing and resuming the header coach preserves selected concept, scroll and cached step without generation', async t => {
   const h = harness(async () => sample({ offTrackCount: 3 }));
   t.after(() => h.unmount()); await h.flush();
-  const entry = () => h.buttons().find(button => button.label === 'Talk through small steps');
-  assert.equal(entry().pressed, false);
-  assert.equal(entry().controls, 'coach-insight-voice-card');
   await h.click('Show Concept 2');
   const selected = () => h.buttons().filter(button => button.current === 'true').map(button => button.label);
   assert.deepEqual(selected(), ['Show Concept 2']);
-  assert.equal(coachingCalls(h).length, 1);
+  const rows = h.rows();
+  const carouselHost = h.carousel().host;
   const offset = h.carousel().scrollLeft;
-  assert.ok(offset > 0);
-  assert.match(h.rows()[1].bodyText, /AI step for concept_2/);
+  assert.match(rows[1].bodyText, /AI step for concept_2/);
   const callsBeforeVoice = h.calls.length;
 
   await h.click('Talk through small steps');
-  assert.equal(entry().pressed, true);
-  assert.equal(h.carousel().exists, false);
-  assert.deepEqual(h.rows().map(row => row.label), ['Coach insight']);
-  for (const label of ['Suggested', 'Tagged']) assert.ok(h.buttons().some(button => button.label === label && !button.disabled));
-  assert.ok(!h.buttons().some(button => /^(Previous concept|Next concept|Show Concept)/.test(button.label)));
-  await h.click('Close conversation');
-
-  assert.equal(h.conversation(), null);
-  assert.equal(entry().pressed, false);
-  assert.equal(h.focusedButton(), 'Talk through small steps');
-  assert.deepEqual(selected(), ['Show Concept 2']);
+  assert.equal(h.carousel().host, carouselHost);
   assert.equal(h.carousel().scrollLeft, offset);
-  assert.match(h.rows()[1].bodyText, /AI step for concept_2/);
-  assert.equal(h.calls.length, callsBeforeVoice, 'Opening and returning use existing selection and guidance');
+  assert.deepEqual(selected(), ['Show Concept 2']);
+  assert.deepEqual(h.rows(), rows);
+  for (const label of ['Suggested', 'Tagged', 'Show Concept 1', 'Show Concept 2', 'Show Concept 3']) assert.ok(h.buttons().some(button => button.label === label && !button.disabled));
+  await h.click('Stop coach');
+  assert.ok(h.buttons().some(button => button.label === 'Start coach' && !button.pressed));
+  await h.click('Start coach');
+  assert.ok(h.buttons().some(button => button.label === 'Stop coach' && button.pressed));
+  assert.equal(h.carousel().host, carouselHost);
+  assert.equal(h.carousel().scrollLeft, offset);
+  assert.deepEqual(h.rows(), rows);
+  assert.deepEqual(selected(), ['Show Concept 2']);
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 0 }, 'Pausing reuses the conversation rather than remounting it');
   await h.advanceTime(200);
-  assert.equal(coachingCalls(h).length, 1, 'Restoring the carousel is not a concept-selection gesture');
-
-  await h.click('Talk through small steps');
-  await h.click('Talk through small steps');
-  assert.equal(h.conversation(), null, 'The blue entry button also closes the inline coach');
-  assert.deepEqual(selected(), ['Show Concept 2']);
-  assert.equal(h.carousel().scrollLeft, offset);
   assert.equal(h.calls.length, callsBeforeVoice);
 });
 
-test('Suggested and Tagged stay available and replace the inline coach with the chosen concept view', async t => {
+test('Suggested and Tagged remain usable while the same header voice session stays mounted', async t => {
   const data = sample({ offTrackCount: 3 });
   data.working_on_concepts = [1, 2].map(index => ({
     pillar_key: 'recovery', concept_key: `saved_${index}`, label: `Saved ${index}`, score: 10 + index,
@@ -367,32 +370,24 @@ test('Suggested and Tagged stay available and replace the inline coach with the 
   t.after(() => h.unmount()); await h.flush();
   await h.click('Show Concept 2');
   await h.click('Talk through small steps');
+  const session = h.conversation();
   await h.click('Suggested');
-  assert.equal(h.conversation(), null, 'The active Suggested tab can return from voice');
+  assert.deepEqual(h.conversation(), session);
   assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 2']);
-
-  await h.click('Talk through small steps');
   await h.click('Tagged');
-  assert.equal(h.conversation(), null);
-  assert.ok(h.buttons().find(button => button.label === 'Tagged').pressed);
+  assert.deepEqual(h.conversation(), session);
   assert.deepEqual(h.rows().map(row => row.label), ['Saved 1: tagged', 'Saved 2: tagged']);
   await h.click('Show Saved 2');
-  const savedOffset = h.carousel().scrollLeft;
-  await h.click('Talk through small steps');
   await h.click('Tagged');
-  assert.equal(h.conversation(), null, 'The active Tagged tab can return from voice');
   assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Saved 2']);
-  assert.equal(h.carousel().scrollLeft, savedOffset);
-
-  await h.click('Talk through small steps');
   await h.click('Suggested');
-  assert.equal(h.conversation(), null);
+  assert.deepEqual(h.conversation(), session);
   assert.ok(h.buttons().find(button => button.label === 'Suggested').pressed);
-  assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 1']);
-  assert.equal(coachingCalls(h).length, 1, 'Returning or changing tabs never generates a new small step');
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 0 });
+  assert.equal(coachingCalls(h).length, 1, 'Changing tabs while coaching never generates a new small step');
 });
 
-test('opening the inline coach cancels a pending swipe selection and returning does not generate it', async t => {
+test('starting the header coach does not cancel a swipe to an explicitly selected concept', async t => {
   const h = harness(async () => sample({ offTrackCount: 3 }));
   t.after(() => h.unmount()); await h.flush();
   const offset = h.carousel().offsets[1];
@@ -400,27 +395,42 @@ test('opening the inline coach cancels a pending swipe selection and returning d
   await h.advanceTime(150);
   assert.equal(coachingCalls(h).length, 0);
   await h.click('Talk through small steps');
-  await h.advanceTime(200);
-  assert.equal(coachingCalls(h).length, 0, 'The hidden concept must not be selected by a stale swipe timer');
-  await h.click('Close conversation');
+  await h.advanceTime(50);
+  assert.equal(coachingCalls(h).length, 1, 'The existing user swipe still selects the visible concept');
   assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 2']);
   assert.equal(h.carousel().scrollLeft, offset);
-  await h.advanceTime(200);
-  assert.equal(coachingCalls(h).length, 0, 'Restoring the visible card still requires explicit small-step selection');
+  assert.match(h.rows()[1].bodyText, /AI step for concept_2/);
 });
 
-test('voice replaces the concept empty state and closing returns it without generating a small step', async t => {
+test('generating a small step while voice is mounted makes the new reference available without remounting the controls', async t => {
+  const h = harness();
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Talk through small steps');
+  assert.deepEqual(h.conversation().steps, []);
+  await h.click('Get small step', 'Concept 1: off track');
+  assert.deepEqual(h.conversation().steps, [
+    { pillarKey: 'purpose', conceptKey: 'concept_1', guidanceGeneratedAt: '2026-11-18T10:00:00Z', label: 'Concept 1' },
+  ]);
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 0 });
+  assert.equal(coachingCalls(h).length, 1);
+});
+
+test('the concept empty state stays visible during voice and refresh and unmount clean up the session', async t => {
   const h = harness(async () => sample({ offTrackCount: 0 }));
   t.after(() => h.unmount()); await h.flush();
   const beforeVoice = h.text();
-  assert.equal(h.rows().length, 0);
   await h.click('Talk through small steps');
-  assert.deepEqual(h.rows().map(row => row.label), ['Coach insight']);
-  assert.equal(h.carousel().exists, false);
-  assert.doesNotMatch(h.text(), /You're on track|Your recorded concepts are on track|Nothing tagged yet|No guidance needed|More data needed/i);
-  await h.click('Close conversation');
   assert.equal(h.rows().length, 0);
+  assert.equal(h.carousel().exists, false);
   assert.equal(h.text(), beforeVoice);
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 0 });
+  await h.click('Refresh insights');
+  assert.equal(h.conversation(), null);
+  assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 1 });
+  assert.ok(h.buttons().some(button => button.label === 'Talk through small steps'));
+  await h.click('Talk through small steps');
+  h.unmount();
+  assert.deepEqual(h.voiceLifecycles, { mounts: 2, unmounts: 2 });
   assert.equal(coachingCalls(h).length, 0);
 });
 const workingCalls = h => h.calls.filter(call => call.url === '/api/coach-insight/working-on');

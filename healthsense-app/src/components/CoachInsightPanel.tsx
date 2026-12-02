@@ -160,9 +160,8 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
   const [workingError, setWorkingError] = useState<string | null>(null);
   const [workingNotice, setWorkingNotice] = useState("");
   const [steps, setSteps] = useState<InsightStepCache>(() => readInsightSteps(userId));
-  const [conversation, setConversation] = useState<{ userId: string; steps: ConversationStep[]; audioChannel: InsightAudioChannel | null } | null>(null);
+  const [conversation, setConversation] = useState<{ userId: string; audioChannel: InsightAudioChannel | null } | null>(null);
   const carouselRef = useRef<HTMLDivElement | null>(null);
-  const voiceButtonRef = useRef<HTMLButtonElement | null>(null);
   const suggestedButtonRef = useRef<HTMLButtonElement | null>(null);
   const workingButtonRef = useRef<HTMLButtonElement | null>(null);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -294,31 +293,10 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
     if (conversationSteps.length === 12) break;
   }
   const allNotApplicable = review.not_applicable_count > 0 && review.unlogged_count === 0 && review.on_track_count === 0 && review.off_track_count === 0;
-  const restoreConceptPosition = (index: number) => {
-    scrollIntentRef.current = false;
-    requestAnimationFrame(() => {
-      const node = carouselRef.current;
-      const card = node?.children.item(index) as HTMLElement | null;
-      if (node && card) node.scrollTo({ left: card.offsetLeft, behavior: "auto" });
-    });
-  };
-  const closeConversation = () => {
-    setConversation(null);
-    restoreConceptPosition(activeIndex);
-    requestAnimationFrame(() => voiceButtonRef.current?.focus());
-  };
-  const toggleConversation = () => {
-    if (voiceOpen) { closeConversation(); return; }
-    if (scrollTimerRef.current != null) clearTimeout(scrollTimerRef.current);
-    scrollIntentRef.current = false;
-    setSelectedKey(null);
-    setConversation({ userId, steps: conversationSteps, audioChannel: primeInsightAudio() });
+  const startConversation = () => {
+    setConversation({ userId, audioChannel: primeInsightAudio() });
   };
   const changeView = (next: "suggested" | "working") => {
-    if (voiceOpen) {
-      setConversation(null);
-      if (next === view) restoreConceptPosition(activeIndex);
-    }
     if (next === view) return;
     if (scrollTimerRef.current != null) clearTimeout(scrollTimerRef.current);
     scrollIntentRef.current = false;
@@ -344,27 +322,27 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
   };
 
   return (
-    <section aria-label="Concept insights" aria-roledescription={!voiceOpen && concepts.length ? "carousel" : undefined} className="mx-auto flex h-full min-h-0 min-w-0 w-full max-w-[29rem] flex-col gap-3 px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-[calc(10rem+env(safe-area-inset-bottom))]">
+    <section aria-label="Concept insights" aria-roledescription={concepts.length ? "carousel" : undefined} className="mx-auto flex h-full min-h-0 min-w-0 w-full max-w-[29rem] flex-col gap-3 px-4 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-5 sm:pb-[calc(10rem+env(safe-area-inset-bottom))]">
       <div className="shrink-0">
-        <div className="flex items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-1">
           <nav aria-label="Insight lists" className="flex gap-1">
-            <button ref={suggestedButtonRef} type="button" aria-label="Suggested" aria-pressed={view === "suggested"} onClick={() => changeView("suggested")} className={`min-h-11 rounded-full px-2 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "suggested" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Suggested {suggested.length}</button>
-            <button ref={workingButtonRef} type="button" aria-label="Tagged" aria-pressed={view === "working"} onClick={() => changeView("working")} className={`min-h-11 rounded-full px-2 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "working" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Tagged {workingOn.length}</button>
+            <button ref={suggestedButtonRef} type="button" aria-label="Suggested" aria-pressed={view === "suggested"} onClick={() => changeView("suggested")} className={`min-h-11 rounded-full px-1 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "suggested" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Suggested {suggested.length}</button>
+            <button ref={workingButtonRef} type="button" aria-label="Tagged" aria-pressed={view === "working"} onClick={() => changeView("working")} className={`min-h-11 rounded-full px-1 py-2 text-[12px] font-semibold sm:px-3 sm:text-[13px] ${view === "working" ? "bg-[var(--action-primary-bg)] text-[var(--action-primary-text)]" : "text-[var(--text-primary)]"}`}>Tagged {workingOn.length}</button>
           </nav>
           <div className="flex shrink-0 gap-1">
-            <button ref={voiceButtonRef} type="button" aria-label="Talk through small steps" title="Talk through your small steps" aria-controls="coach-insight-voice-card" aria-pressed={voiceOpen} onClick={toggleConversation} className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563eb] text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]">
+            {voiceOpen ? <InsightConversationCard key={userId} userId={userId} steps={conversationSteps} audioChannel={conversation.audioChannel} /> : <button type="button" aria-label="Talk through small steps" title="Talk through your small steps" aria-pressed={false} onClick={startConversation} className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563eb] text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]">
               <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4" /></svg>
-            </button>
+            </button>}
             <button type="button" aria-label="Refresh insights" title="Refresh insights" onClick={() => setReload((value) => value + 1)} className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2">
               <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" /></svg>
             </button>
           </div>
         </div>
-        <p className="mt-1 text-[12px] leading-5 text-[var(--text-secondary)]">{voiceOpen ? "\u00a0" : view === "working" ? "Your saved small steps" : `${progressWeekLabel(review.week_start_date || "", review.through_date || "")} · Lowest scores first`}</p>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--text-secondary)]">{view === "working" ? "Your saved small steps" : `${progressWeekLabel(review.week_start_date || "", review.through_date || "")} · Lowest scores first`}</p>
       </div>
-      {workingError && !voiceOpen ? <p role="alert" className="shrink-0 text-sm text-[var(--text-primary)]">{workingError}</p> : null}
+      {workingError ? <p role="alert" className="shrink-0 text-sm text-[var(--text-primary)]">{workingError}</p> : null}
       <span role="status" className="sr-only">{workingNotice}</span>
-      {voiceOpen ? <InsightConversationCard key={userId} userId={userId} steps={conversation.steps} audioChannel={conversation.audioChannel} onClose={closeConversation} /> : !concepts.length ? (
+      {!concepts.length ? (
         <div role="status" className="rounded-[24px] border border-[var(--border)] bg-[var(--surface)] p-5">
           <h2 className="text-xl font-semibold text-[var(--text-primary)]">{view === "working" ? "Nothing tagged yet" : review.off_track_count > 0 && workingOn.length ? "Your small steps are saved" : review.status === "on_track" ? "You're on track" : allNotApplicable ? "No guidance needed" : "More data needed"}</h2>
           <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">{view === "working" ? "Use the bookmark on a concept to save its small step here." : review.off_track_count > 0 && workingOn.length ? "Open Tagged to revisit your saved concepts and small steps." : review.status === "on_track" ? "Your recorded concepts are on track so far this week. Keep your current rhythm." : allNotApplicable ? "Your answers this week mark these concepts as not applicable. No guidance is needed." : review.on_track_count > 0 ? "Your scored concepts are on track. Some concepts do not yet have scored data to assess." : "There isn't enough scored check-in data this week to identify concepts needing support yet."}</p>
@@ -416,7 +394,7 @@ export default function CoachInsightPanel({ userId }: { userId: string }) {
           ))}
         </div>
       )}
-      {!voiceOpen && concepts.length > 1 ? (
+      {concepts.length > 1 ? (
         <nav aria-label="Insight cards" className="flex shrink-0 items-center justify-center gap-2 sm:gap-5">
           <button type="button" onClick={() => showConcept(activeIndex - 1)} disabled={activeIndex === 0} aria-label="Previous concept" className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-2xl text-[var(--text-primary)] disabled:opacity-30">‹</button>
           <div className="flex max-w-[12rem] flex-wrap justify-center gap-1">
