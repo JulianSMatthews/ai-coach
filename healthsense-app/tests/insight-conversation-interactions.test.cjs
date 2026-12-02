@@ -379,6 +379,11 @@ test('stopping the coach cancels the microphone and a pending conversation reply
   await h.click('Stop coach');
   assert.equal(h.dictation.active, false);
   assert.equal(h.field('Start coach')['aria-pressed'], false);
+  await h.click('Speak your message');
+  assert.equal(h.dictation.active, true);
+  assert.match(h.text(), /Listening to you/);
+  assert.doesNotMatch(h.text(), /Coach stopped/);
+  await h.click('Stop coach');
   await h.change('Your message', 'Could we try this after lunch?'); await h.submit();
   assert.equal(h.field('Stop coach')['aria-pressed'], true);
   await h.click('Stop coach');

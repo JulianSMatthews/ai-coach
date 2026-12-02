@@ -387,7 +387,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       setLoading(false);
       setSending(false);
       setCoachStopped(true);
-      setNotice("Coach stopped. Tap the blue circle to start again.");
+      setNotice(null);
     } else if (!prepared) {
       const channel = channelRef.current || createInsightAudioChannel();
       channelRef.current = channel;
@@ -461,7 +461,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         </> : null}
         {interactive && messages.length ? <button type="button" aria-label={dictation.active ? "Stop listening" : "Speak your message"} aria-pressed={dictation.active} className={`${styles.button} ${dictation.active ? styles.micActive : ""}`} disabled={busy} onClick={() => {
           if (dictation.active) dictation.stop();
-          else { stopPlayback(); void dictation.start(); }
+          else { stopPlayback(); setCoachStopped(false); setNotice(null); void dictation.start(); }
         }}><Icon name={dictation.active ? "stop" : "mic"} />{dictation.active ? "Stop" : "Speak"}</button> : null}
       </div>
       {interactive && context.length ? <form className={styles.composer} onSubmit={(event) => { event.preventDefault(); void sendMessage(draft); }}>
