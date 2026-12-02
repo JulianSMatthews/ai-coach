@@ -19,9 +19,16 @@ function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = fal
   const schedule = (fn, delay = 0) => { const id = nextTimer++; timers.set(id, { fn, due: clock + delay }); return id; };
   const cancel = id => timers.delete(id);
   const audioSession = { type: 'auto' };
-  const previousFocus = { focused: 0, focus() { this.focused++; } };
+  const previousFocus = { focused: 0, focus() { this.focused++; document.activeElement = this; } };
+  const bodyOverflowWrites = [];
+  let bodyOverflow = '';
+  const bodyStyle = {};
+  Object.defineProperty(bodyStyle, 'overflow', {
+    get: () => bodyOverflow,
+    set(value) { bodyOverflowWrites.push(value); bodyOverflow = value; },
+  });
   const document = {
-    activeElement: previousFocus, body: { style: { overflow: '' } }, hidden: false, visibilityState: 'visible',
+    activeElement: previousFocus, body: { style: bodyStyle }, hidden: false, visibilityState: 'visible',
     addEventListener(name, fn) { if (!events.has(name)) events.set(name, new Set()); events.get(name).add(fn); },
     removeEventListener(name, fn) { events.get(name)?.delete(fn); },
   };
@@ -183,7 +190,8 @@ function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = fal
   function field(label) { const found = all(tree, node => node.props?.['aria-label'] === label)[0]; assert.ok(found, `Missing field ${label}`); return found; }
   return {
     calls, audio, created, revoked, renders, dictation, document, previousFocus, audioSession, flush,
-    appShell, appScroller, portalContainers,
+    appShell, appScroller, portalContainers, bodyOverflowWrites,
+    globalListenerCount: name => events.get(name)?.size || 0,
     text: () => text(tree).replace(/\s+/g, ' ').trim(),
     visibleText: () => visibleText(tree).replace(/\s+/g, ' ').trim(),
     nodes: type => all(tree, node => node.type === type).map(node => node.props),
@@ -208,7 +216,12 @@ function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = fal
     },
     async update(next) { currentProps = { ...currentProps, ...next }; dirty = true; await flush(); },
     async visibility(hidden) { document.hidden = hidden; document.visibilityState = hidden ? 'hidden' : 'visible'; for (const listener of events.get('visibilitychange') || []) listener(); await flush(); },
-    async keydown(key, shiftKey = false) { for (const listener of events.get('keydown') || []) listener({ key, shiftKey, preventDefault() {} }); await flush(); },
+    async keydown(key, shiftKey = false) {
+      let prevented = false;
+      for (const listener of events.get('keydown') || []) listener({ key, shiftKey, preventDefault() { prevented = true; } });
+      await flush();
+      return { prevented };
+    },
     async replayEffects() {
       for (const instance of instances.values()) for (const slot of instance.slots) if (slot?.setup) slot.cleanup?.();
       for (const instance of instances.values()) for (const slot of instance.slots) if (slot?.setup) slot.cleanup = slot.setup();

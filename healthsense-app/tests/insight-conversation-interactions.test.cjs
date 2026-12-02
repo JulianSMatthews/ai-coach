@@ -44,7 +44,7 @@ test('the coach uses the member voice and accent saved in Preferences without of
   assert.equal(JSON.parse(speeches(clean)[0].options.body).accent, 'en-GB');
 });
 
-test('the voice dialog escapes the real app paint-containment ancestors through a body portal', async t => {
+test('the coach is an inline article inside the same app scroller as the concept cards', async t => {
   const css = fs.readFileSync('src/app/globals.css', 'utf8');
   for (const name of ['hs-home-panel-shell', 'hs-home-panel-scroll']) {
     const rule = css.match(new RegExp(`\\.${name}\\s*\\{([^}]+)\\}`))?.[1] || '';
@@ -53,21 +53,27 @@ test('the voice dialog escapes the real app paint-containment ancestors through 
   }
   const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY } : new Response('PRIVATE FAILURE', { status: 503 }) });
   t.after(() => h.unmount()); await h.flush();
-  const dialog = h.host('Insight conversation');
-  assert.ok(h.portalContainers.length > 0);
-  assert.ok(h.portalContainers.every(container => container === h.document.body));
-  assert.equal(dialog.parentElement.parentElement, h.document.body, 'The backdrop is attached directly to the viewport body');
-  assert.ok(h.document.body.contains(dialog));
-  assert.equal(h.appShell.contains(dialog), false, 'The app shell cannot clip controls or errors');
-  assert.equal(h.appScroller.contains(dialog), false, 'The app scroller cannot clip controls or errors');
-  assert.ok(dialog.contains(h.host('Start coach')));
+  const card = h.host('Coach insight');
+  assert.equal(card.element.type, 'article');
+  assert.equal(card.element.props.id, 'coach-insight-voice-card');
+  assert.equal(h.portalContainers.length, 0);
+  assert.equal(card.parentElement, h.appScroller);
+  assert.ok(h.document.body.contains(card));
+  assert.ok(h.appShell.contains(card));
+  assert.ok(h.appScroller.contains(card));
+  assert.equal(h.roles().some(item => item.role === 'dialog'), false);
+  assert.equal(card.element.props['aria-modal'], undefined);
+  assert.ok(card.contains(h.host('Start coach')));
   const error = h.roleHost('alert');
-  assert.ok(error && dialog.contains(error));
-  assert.equal(h.appScroller.contains(error), false, 'The provider error is outside the clipping panel too');
+  assert.ok(error && card.contains(error));
+  assert.ok(h.appScroller.contains(error));
+  const cardCss = fs.readFileSync('src/components/InsightConversationCard.module.css', 'utf8');
+  assert.doesNotMatch(cardCss, /position:\s*fixed|\.backdrop\b/);
+  assert.deepEqual(h.bodyOverflowWrites, [], 'An inline cue card never locks page scrolling');
   assert.equal(h.visibleText(), 'Coach insight', 'Errors remain accessible through the icon without adding paragraphs to the cue card');
 });
 
-test('server rendering the voice card does not require a DOM or emit an inline modal', () => {
+test('server rendering emits the native inline cue card without requiring a DOM', () => {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
   const modules = new Map();
@@ -88,12 +94,17 @@ test('server rendering the voice card does not require a DOM or emit an inline m
     return exports;
   }
   const Card = load('src/components/InsightConversationCard.tsx').default;
-  assert.equal(renderToStaticMarkup(React.createElement(Card, { userId: '42', steps: [STEP], onClose() {} })), '');
+  const markup = renderToStaticMarkup(React.createElement(Card, { userId: '42', steps: [STEP], onClose() {} }));
+  assert.match(markup, /<article\b[^>]*id="coach-insight-voice-card"/);
+  assert.match(markup, /aria-label="Coach insight"/);
+  assert.doesNotMatch(markup, /role="dialog"|aria-modal=|<select\b|<textarea\b|You have a few small steps/);
 });
 
 test('opening the voice card combines existing step references, speaks once and never opens the microphone', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush();
-  assert.ok(h.roles().some(item => item.role === 'dialog' && item.label === 'Insight conversation'));
+  assert.equal(h.nodes('article').length, 1);
+  assert.equal(h.host('Coach insight').element.props.id, 'coach-insight-voice-card');
+  assert.equal(h.roles().some(item => item.role === 'dialog'), false);
   assert.equal(JSON.parse(speeches(h).at(-1).options.body).text, SUMMARY);
   assert.doesNotMatch(h.text(), /You have a few small steps/);
   assert.equal(conversations(h).length, 1);
@@ -290,7 +301,23 @@ test('microphone starts only on explicit choice and a recognised message becomes
   assert.equal(JSON.parse(conversations(h)[1].options.body).message, 'How can I make this easier?');
 });
 
-test('closing and unmounting stop audio, revoke its URL and restore focus', async () => {
+test('the inline controls leave normal keyboard navigation and outside focus available', async t => {
+  const h = harness(); t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.globalListenerCount('keydown'), 0, 'The card does not install a global focus trap or Escape handler');
+  h.previousFocus.focus();
+  assert.equal((await h.keydown('Tab')).prevented, false);
+  assert.equal((await h.keydown('Tab', true)).prevented, false);
+  assert.equal((await h.keydown('Escape')).prevented, false);
+  assert.equal(h.document.activeElement, h.previousFocus);
+  assert.equal(h.closed(), 0);
+  for (const control of h.nodes('button')) {
+    assert.ok(control.tabIndex === undefined || control.tabIndex >= 0);
+    assert.equal(control.onKeyDown, undefined, 'Native buttons retain standard keyboard activation');
+  }
+  assert.deepEqual(h.bodyOverflowWrites, []);
+});
+
+test('closing and unmounting stop audio and revoke its URL without changing page scroll or restoring modal focus', async () => {
   const h = harness(); await h.flush();
   await h.click('Close conversation');
   assert.equal(h.closed(), 1);
@@ -298,7 +325,8 @@ test('closing and unmounting stop audio, revoke its URL and restore focus', asyn
   assert.ok(h.audio[0].paused);
   assert.ok(h.revoked.includes(h.created[0].value));
   assert.equal(h.document.body.style.overflow, '');
-  assert.ok(h.previousFocus.focused >= 1);
+  assert.deepEqual(h.bodyOverflowWrites, []);
+  assert.equal(h.previousFocus.focused, 0, 'The parent owns return focus when it restores the concept cards');
 });
 
 test('unmounting aborts pending guidance and ignores late responses without audio or state updates', async () => {

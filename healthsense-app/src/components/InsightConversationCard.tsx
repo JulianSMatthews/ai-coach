@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useInsightDictation } from "@/lib/useInsightDictation";
 import { createInsightAudioChannel, type InsightAudioChannel } from "@/lib/insightAudio";
 import { insightVoiceRequest } from "@/lib/insightVoiceRequest";
@@ -62,8 +61,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const [attempt, setAttempt] = useState(0);
   const [prepared, setPrepared] = useState(false);
   const [coachStopped, setCoachStopped] = useState(false);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const coachButtonRef = useRef<HTMLButtonElement | null>(null);
   const resources = useRef<AudioResources>({});
   const channelRef = useRef<InsightAudioChannel | null>(audioChannel || null);
   const speechRun = useRef(0);
@@ -232,23 +230,11 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
 
   useEffect(() => {
     mounted.current = true;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    closeRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); closeConversation(); return; }
-      if (event.key !== "Tab") return;
-      const elements = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]') || []);
-      const first = elements[0], last = elements[elements.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
+    coachButtonRef.current?.focus({ preventScroll: true });
     const onVisibility = () => {
       if (!document.hidden) return;
       stopPlayback();
     };
-    document.addEventListener("keydown", onKey);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       mounted.current = false;
@@ -262,12 +248,9 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         channel?.dispose();
         if (channelRef.current === channel) channelRef.current = null;
       });
-      document.body.style.overflow = overflow;
-      document.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVisibility);
-      previousFocus?.focus();
     };
-  }, [closeConversation, releaseAudio, stopPlayback, userId]);
+  }, [releaseAudio, stopPlayback, userId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -403,16 +386,14 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     }
   };
 
-  if (typeof document === "undefined") return null;
-
-  return createPortal(<div className={styles.backdrop}>
-    <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Insight conversation" aria-describedby="insight-conversation-disclosure" className={styles.card}>
+  return (
+    <article id="coach-insight-voice-card" aria-label="Coach insight" aria-describedby="insight-conversation-disclosure" className={styles.card}>
       <header className={styles.header}>
         <h2 className={styles.title}>Coach insight</h2>
-        <button ref={closeRef} type="button" aria-label="Close conversation" className={styles.close} onClick={closeConversation}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        <button type="button" aria-label="Close conversation" title="Back to concepts" className={styles.close} onClick={closeConversation}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg></button>
       </header>
       <div className={styles.voiceArea}>
-        <button type="button" className={styles.orbFrame} data-state={orbState} data-error={Boolean(failure)} aria-label={coachLabel} aria-pressed={coachActive} aria-busy={coachPreparing} disabled={coachControlDisabled} onClick={onCoachToggle}>
+        <button ref={coachButtonRef} type="button" className={styles.orbFrame} data-state={orbState} data-error={Boolean(failure)} aria-label={coachLabel} aria-pressed={coachActive} aria-busy={coachPreparing} disabled={coachControlDisabled} onClick={onCoachToggle}>
           <span className={styles.orbHalo} aria-hidden="true" /><span className={styles.orb} aria-hidden="true" /><span className={styles.orbControl} aria-hidden="true"><Icon name={coachActive ? "stop" : "play"} /></span>
         </button>
         <p role="status" className="sr-only">{notice || status}</p>
@@ -426,6 +407,6 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         }}><Icon name={dictation.active ? "stop" : "mic"} /></button> : null}
         </div>
       </div>
-    </div>
-  </div>, document.body);
+    </article>
+  );
 }

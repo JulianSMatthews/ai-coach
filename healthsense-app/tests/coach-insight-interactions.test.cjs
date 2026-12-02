@@ -57,7 +57,7 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
   let clock = 0, nextTimer = 1;
   const schedule = (fn, delay = 0) => { const id = nextTimer++; timers.set(id, { fn, due: clock + delay }); return id; };
   const cancel = id => timers.delete(id);
-  let active, effects = [], dirty = true, tree, unmounted = false, updatesAfterUnmount = 0, reducedMotion = false, seenHosts;
+  let active, effects = [], dirty = true, tree, unmounted = false, updatesAfterUnmount = 0, reducedMotion = false, seenHosts, focusedHost;
   let props = { userId: '42', onBack() {}, onEditGoals() {}, ...initialProps };
   const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
   const react = {
@@ -110,8 +110,8 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
         if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps, onClose }) {
-          return require('react/jsx-runtime').jsx('div', { role: 'dialog', 'aria-label': 'Insight conversation', 'data-user-id': userId, 'data-steps': steps,
-            children: require('react/jsx-runtime').jsx('button', { 'aria-label': 'Close conversation', onClick: onClose, children: 'Close' }) });
+          return require('react/jsx-runtime').jsx('article', { id: 'coach-insight-voice-card', 'aria-label': 'Coach insight', 'data-user-id': userId, 'data-steps': steps,
+            children: require('react/jsx-runtime').jsx('button', { 'aria-label': 'Close conversation', title: 'Back to concepts', onClick: onClose }) });
         } };
         if (name.startsWith('@/')) {
           const target = path.join('src', name.slice(2));
@@ -146,7 +146,8 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
     }
     const element = { ...node, props: { ...node.props, children: expand(node.props.children, `${id}/children`, seen) } };
     const host = hosts.get(id) || {
-      scrollLeft: 0, clientWidth: 320, scrollCalls: [], focus() {},
+      scrollLeft: 0, clientWidth: 320, scrollCalls: [], focusCalls: 0,
+      focus() { focusedHost = this; this.focusCalls++; },
       scrollTo(options) { this.scrollLeft = options.left; this.scrollCalls.push(options); },
     };
     hosts.set(id, host);
@@ -199,17 +200,19 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
     sections: () => all(tree, node => node.props?.className?.split(' ').includes('guidance-reveal')).map(canonical),
     roles: () => all(tree, node => node.props?.role).map(node => node.props.role),
     conversation: () => {
-      const card = all(tree, node => node.props?.role === 'dialog' && node.props['aria-label'] === 'Insight conversation')[0];
+      const card = all(tree, node => node.type === 'article' && node.props.id === 'coach-insight-voice-card' && node.props['aria-label'] === 'Coach insight')[0];
       return card ? { userId: card.props['data-user-id'], steps: JSON.parse(JSON.stringify(card.props['data-steps'])) } : null;
     },
     buttons: () => all(tree, node => node.type === 'button').map(node => ({
       label: node.props['aria-label'] || text(node).trim(), disabled: Boolean(node.props.disabled), current: node.props['aria-current'],
-      selected: node.props['aria-selected'], pressed: node.props['aria-pressed'],
+      selected: node.props['aria-selected'], pressed: node.props['aria-pressed'], controls: node.props['aria-controls'],
     })),
+    focusedButton: () => focusedHost?.element?.props?.['aria-label'] || text(focusedHost?.element).trim(),
     carousel: () => {
       const section = all(tree, node => node.props?.['aria-label'] === 'Concept insights')[0];
       const scroller = all(tree, node => node.props?.['aria-label'] === 'Concept cards')[0];
       return {
+        exists: Boolean(scroller),
         description: section?.props['aria-roledescription'], role: scroller?.props.role,
         tabIndex: scroller?.props.tabIndex, className: scroller?.props.className,
         offsets: scroller?.host.children.map(card => card.offsetLeft),
@@ -288,8 +291,14 @@ test('voice conversation opens with existing Tagged and explicitly generated ste
   ] });
   assert.equal(coachingCalls(h).length, 1);
   assert.equal(h.calls.filter(call => call.url.endsWith('/conversation')).length, 0, 'The card owns explicit conversation generation');
+  assert.deepEqual(h.rows().map(row => row.label), ['Coach insight']);
+  assert.equal(h.carousel().exists, false, 'Voice replaces the concept carousel in its existing area');
+  assert.equal(h.roles().includes('dialog'), false);
+  assert.ok(!h.buttons().some(button => /^(Previous concept|Next concept|Show Concept)/.test(button.label)));
   await h.click('Close conversation');
   assert.equal(h.conversation(), null);
+  assert.equal(h.carousel().exists, true);
+  assert.equal(h.focusedButton(), 'Talk through small steps');
 });
 
 test('opening a voice card without an existing step never pre-generates the suggested concepts', async t => {
@@ -297,10 +306,122 @@ test('opening a voice card without an existing step never pre-generates the sugg
   t.after(() => h.unmount()); await h.flush();
   await h.click('Talk through small steps');
   assert.deepEqual(h.conversation(), { userId: '42', steps: [] });
+  assert.equal(h.buttons().find(button => button.label === 'Talk through small steps').pressed, true);
   assert.equal(coachingCalls(h).length, 0);
   assert.equal(h.calls.length, 1);
   await h.update({ userId: '43' });
   assert.equal(h.conversation(), null, 'A member change removes the previous conversation card');
+  assert.equal(h.buttons().some(button => button.label === 'Talk through small steps' && button.pressed), false);
+});
+
+test('closing the inline coach restores the selected concept, scroll and cached small step without generation', async t => {
+  const h = harness(async () => sample({ offTrackCount: 3 }));
+  t.after(() => h.unmount()); await h.flush();
+  const entry = () => h.buttons().find(button => button.label === 'Talk through small steps');
+  assert.equal(entry().pressed, false);
+  assert.equal(entry().controls, 'coach-insight-voice-card');
+  await h.click('Show Concept 2');
+  const selected = () => h.buttons().filter(button => button.current === 'true').map(button => button.label);
+  assert.deepEqual(selected(), ['Show Concept 2']);
+  assert.equal(coachingCalls(h).length, 1);
+  const offset = h.carousel().scrollLeft;
+  assert.ok(offset > 0);
+  assert.match(h.rows()[1].bodyText, /AI step for concept_2/);
+  const callsBeforeVoice = h.calls.length;
+
+  await h.click('Talk through small steps');
+  assert.equal(entry().pressed, true);
+  assert.equal(h.carousel().exists, false);
+  assert.deepEqual(h.rows().map(row => row.label), ['Coach insight']);
+  for (const label of ['Suggested', 'Tagged']) assert.ok(h.buttons().some(button => button.label === label && !button.disabled));
+  assert.ok(!h.buttons().some(button => /^(Previous concept|Next concept|Show Concept)/.test(button.label)));
+  await h.click('Close conversation');
+
+  assert.equal(h.conversation(), null);
+  assert.equal(entry().pressed, false);
+  assert.equal(h.focusedButton(), 'Talk through small steps');
+  assert.deepEqual(selected(), ['Show Concept 2']);
+  assert.equal(h.carousel().scrollLeft, offset);
+  assert.match(h.rows()[1].bodyText, /AI step for concept_2/);
+  assert.equal(h.calls.length, callsBeforeVoice, 'Opening and returning use existing selection and guidance');
+  await h.advanceTime(200);
+  assert.equal(coachingCalls(h).length, 1, 'Restoring the carousel is not a concept-selection gesture');
+
+  await h.click('Talk through small steps');
+  await h.click('Talk through small steps');
+  assert.equal(h.conversation(), null, 'The blue entry button also closes the inline coach');
+  assert.deepEqual(selected(), ['Show Concept 2']);
+  assert.equal(h.carousel().scrollLeft, offset);
+  assert.equal(h.calls.length, callsBeforeVoice);
+});
+
+test('Suggested and Tagged stay available and replace the inline coach with the chosen concept view', async t => {
+  const data = sample({ offTrackCount: 3 });
+  data.working_on_concepts = [1, 2].map(index => ({
+    pillar_key: 'recovery', concept_key: `saved_${index}`, label: `Saved ${index}`, score: 10 + index,
+    status: 'off_track', is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+    saved_guidance: ai({ pillarKey: 'recovery', conceptKey: `saved_${index}` }),
+  }));
+  data.review.working_on_count = 2;
+  const h = harness(async () => structuredClone(data));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Show Concept 2');
+  await h.click('Talk through small steps');
+  await h.click('Suggested');
+  assert.equal(h.conversation(), null, 'The active Suggested tab can return from voice');
+  assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 2']);
+
+  await h.click('Talk through small steps');
+  await h.click('Tagged');
+  assert.equal(h.conversation(), null);
+  assert.ok(h.buttons().find(button => button.label === 'Tagged').pressed);
+  assert.deepEqual(h.rows().map(row => row.label), ['Saved 1: tagged', 'Saved 2: tagged']);
+  await h.click('Show Saved 2');
+  const savedOffset = h.carousel().scrollLeft;
+  await h.click('Talk through small steps');
+  await h.click('Tagged');
+  assert.equal(h.conversation(), null, 'The active Tagged tab can return from voice');
+  assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Saved 2']);
+  assert.equal(h.carousel().scrollLeft, savedOffset);
+
+  await h.click('Talk through small steps');
+  await h.click('Suggested');
+  assert.equal(h.conversation(), null);
+  assert.ok(h.buttons().find(button => button.label === 'Suggested').pressed);
+  assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 1']);
+  assert.equal(coachingCalls(h).length, 1, 'Returning or changing tabs never generates a new small step');
+});
+
+test('opening the inline coach cancels a pending swipe selection and returning does not generate it', async t => {
+  const h = harness(async () => sample({ offTrackCount: 3 }));
+  t.after(() => h.unmount()); await h.flush();
+  const offset = h.carousel().offsets[1];
+  await h.scrollConcepts(offset);
+  await h.advanceTime(150);
+  assert.equal(coachingCalls(h).length, 0);
+  await h.click('Talk through small steps');
+  await h.advanceTime(200);
+  assert.equal(coachingCalls(h).length, 0, 'The hidden concept must not be selected by a stale swipe timer');
+  await h.click('Close conversation');
+  assert.deepEqual(h.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 2']);
+  assert.equal(h.carousel().scrollLeft, offset);
+  await h.advanceTime(200);
+  assert.equal(coachingCalls(h).length, 0, 'Restoring the visible card still requires explicit small-step selection');
+});
+
+test('voice replaces the concept empty state and closing returns it without generating a small step', async t => {
+  const h = harness(async () => sample({ offTrackCount: 0 }));
+  t.after(() => h.unmount()); await h.flush();
+  const beforeVoice = h.text();
+  assert.equal(h.rows().length, 0);
+  await h.click('Talk through small steps');
+  assert.deepEqual(h.rows().map(row => row.label), ['Coach insight']);
+  assert.equal(h.carousel().exists, false);
+  assert.doesNotMatch(h.text(), /You're on track|Your recorded concepts are on track|Nothing tagged yet|No guidance needed|More data needed/i);
+  await h.click('Close conversation');
+  assert.equal(h.rows().length, 0);
+  assert.equal(h.text(), beforeVoice);
+  assert.equal(coachingCalls(h).length, 0);
 });
 const workingCalls = h => h.calls.filter(call => call.url === '/api/coach-insight/working-on');
 const reviewCalls = h => h.calls.filter(call => call.options.method !== 'POST');
