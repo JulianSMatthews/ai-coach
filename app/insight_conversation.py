@@ -24,6 +24,14 @@ VOICES = (
     {"id": "sage", "label": "Sage"},
     {"id": "alloy", "label": "Alloy"},
 )
+ACCENTS = (
+    {"id": "en-GB", "label": "British English"},
+    {"id": "en-US", "label": "American English"},
+)
+_ACCENT_INSTRUCTIONS = {
+    "en-GB": "Use a natural British English accent with British English pronunciation.",
+    "en-US": "Use a natural American English accent with American English pronunciation.",
+}
 _PILLARS = {"reflection", "purpose", "resilience", "recovery", "nutrition", "training"}
 _logger = logging.getLogger(__name__)
 
@@ -42,6 +50,7 @@ class InsightConversationUnavailable(RuntimeError):
 def get_insight_voice_config() -> dict[str, Any]:
     available = bool((os.getenv("OPENAI_API_KEY") or "").strip())
     return {"voices": [dict(voice) for voice in VOICES], "default_voice": "marin",
+            "accents": [dict(accent) for accent in ACCENTS], "default_accent": "en-GB",
             "conversation_available": available, "speech_available": available}
 
 
@@ -202,11 +211,13 @@ def generate_insight_conversation(user_id: int, references: Any, messages: Any =
     return {"text": raw.strip()}
 
 
-def generate_insight_speech(user_id: int, text: Any, voice: Any) -> bytes:
+def generate_insight_speech(user_id: int, text: Any, voice: Any, accent: Any = "en-GB") -> bytes:
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise ValueError("Choose a conversation message to read aloud.")
     if not isinstance(voice, str) or voice not in {item["id"] for item in VOICES}:
         raise ValueError("Choose an available voice.")
+    if not isinstance(accent, str) or accent not in _ACCENT_INSTRUCTIONS:
+        raise ValueError("Choose British English or American English for the voice accent.")
     api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
     if not api_key:
         raise InsightConversationUnavailable("Voice playback is unavailable right now. Please try again.")
@@ -214,7 +225,8 @@ def generate_insight_speech(user_id: int, text: Any, voice: Any) -> bytes:
         with OpenAI(api_key=api_key, timeout=45.0, max_retries=1) as client:
             response = client.audio.speech.create(
                 model="gpt-4o-mini-tts", voice=voice, input=text.strip(), response_format="mp3",
-                instructions="Speak warmly and conversationally, in a calm British English voice, with natural pauses. Avoid a sales or announcer tone.",
+                instructions=("Speak warmly and conversationally, in a calm voice, with natural pauses. "
+                              + _ACCENT_INSTRUCTIONS[accent] + " Avoid a sales or announcer tone."),
             )
             audio = response.read()
         if not isinstance(audio, bytes) or not audio or len(audio) > 8_000_000:
@@ -224,5 +236,5 @@ def generate_insight_speech(user_id: int, text: Any, voice: Any) -> bytes:
         raise InsightConversationUnavailable("Voice playback is unavailable right now. Please try again.") from exc
     log_usage_event(user_id=int(user_id), provider="openai", product="tts", model="gpt-4o-mini-tts",
                     units=len(text.strip()), unit_type="characters", tag="insight_conversation_speech",
-                    meta={"voice": voice})
+                    meta={"voice": voice, "accent": accent})
     return audio

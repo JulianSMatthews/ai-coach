@@ -9,15 +9,21 @@ import styles from "./InsightConversationCard.module.css";
 
 export type InsightConversationStep = { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string; label: string };
 type Message = { role: "user" | "assistant"; content: string };
-type VoiceConfig = { voices: { id: string; label: string }[]; default_voice: string; conversation_available: boolean; speech_available: boolean };
+type VoiceConfig = { voices: { id: string; label: string }[]; default_voice: string; conversation_available: boolean; speech_available: boolean; accents?: { id: string; label: string }[]; default_accent?: string };
 type Playback = "idle" | "preparing" | "playing" | "paused";
-type AudioResources = { audio?: HTMLAudioElement; url?: string; controller?: AbortController; text?: string; voice?: string };
+type AudioResources = { audio?: HTMLAudioElement; url?: string; controller?: AbortController; text?: string; voice?: string; accent?: string };
 const VOICES = new Set(["marin", "cedar", "coral", "sage", "alloy"]);
+const ACCENTS = new Set(["en-GB", "en-US"]);
+const BRITISH_ACCENT = { id: "en-GB", label: "British English" };
 const VOICE_PREVIEW = "Hello. I’m here to help you talk through your small steps, at a pace that works for you.";
 const EMPTY_GUIDANCE = "To get started, open a concept in Insights and select Get small step. Then come back and we can talk it through together.";
 
 function savedVoice(userId: string): string | null {
   try { return window.localStorage.getItem(`hs_insight_voice:${userId}`); } catch { return null; }
+}
+
+function savedAccent(userId: string): string | null {
+  try { return window.localStorage.getItem(`hs_insight_accent:${userId}`); } catch { return null; }
 }
 
 function validReply(value: unknown): value is { text: string } {
@@ -64,6 +70,9 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const [notice, setNotice] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [spokenText, setSpokenText] = useState("");
+  const [accent, setAccent] = useState("en-GB");
+  const [prepared, setPrepared] = useState(false);
+  const [coachStopped, setCoachStopped] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -74,6 +83,9 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const mounted = useRef(false);
   const onCloseRef = useRef(onClose);
   const stopDictationRef = useRef<(() => void) | null>(null);
+  const accentRef = useRef("en-GB");
+  const accentSupportedRef = useRef(false);
+  const pendingMessageRef = useRef<string | null>(null);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
   const releaseAudio = useCallback(() => {
@@ -102,8 +114,10 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     setAudioError(null);
     setNotice(null);
     setSpokenText(text);
+    setCoachStopped(false);
+    const selectedAccent = accentRef.current;
     const existing = resources.current;
-    if (existing.audio && existing.text === text && existing.voice === selectedVoice) {
+    if (existing.audio && existing.text === text && existing.voice === selectedVoice && existing.accent === selectedAccent) {
       const run = speechRun.current;
       if (replay) existing.audio.currentTime = 0;
       channelRef.current?.preparePlayback();
@@ -112,8 +126,8 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         if (mounted.current && speechRun.current === run && !document.hidden) {
           existing.audio.pause();
           setPlayback("idle");
-          if (failure instanceof Error && failure.name === "VoiceTimeoutError") setAudioError("Audio did not start. Press Play to try again or choose another voice.");
-          else setNotice("Tap Play to hear your guidance, or read it below.");
+          if (failure instanceof Error && failure.name === "VoiceTimeoutError") setAudioError("Audio did not start. Tap the blue circle to try again or choose another voice.");
+          else setNotice("Tap the blue circle to hear your guidance, or read it below.");
         }
       }
       return;
@@ -130,13 +144,13 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     const run = speechRun.current;
     const active = () => mounted.current && speechRun.current === run && !document.hidden;
     const controller = new AbortController();
-    resources.current = { controller, text, voice: selectedVoice };
+    resources.current = { controller, text, voice: selectedVoice, accent: selectedAccent };
     setPlayback("preparing");
     try {
       const blob = await insightVoiceRequest(async (signal) => {
         const response = await fetch("/api/coach-insight/speech", {
           method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
-          body: JSON.stringify({ userId, text, voice: selectedVoice }),
+          body: JSON.stringify({ userId, text, voice: selectedVoice, ...(accentSupportedRef.current ? { accent: selectedAccent } : {}) }),
         });
         if (!response.ok || !response.headers.get("Content-Type")?.toLowerCase().startsWith("audio/")) throw new Error("Voice playback unavailable");
         return response.blob();
@@ -147,7 +161,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       const audio = channel.audio;
       channel.preparePlayback();
       audio.src = url;
-      resources.current = { audio, url, text, voice: selectedVoice, controller };
+      resources.current = { audio, url, text, voice: selectedVoice, accent: selectedAccent, controller };
       audio.onplaying = () => { if (active()) setPlayback("playing"); };
       audio.onended = () => { if (active()) setPlayback("idle"); };
       audio.onerror = () => {
@@ -161,8 +175,8 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         if (active()) {
           audio.pause();
           setPlayback("idle");
-          if (failure instanceof Error && failure.name === "VoiceTimeoutError") setAudioError("Audio did not start. Press Play to try again or choose another voice.");
-          else setNotice("Tap Play to hear your guidance, or read it below.");
+          if (failure instanceof Error && failure.name === "VoiceTimeoutError") setAudioError("Audio did not start. Tap the blue circle to try again or choose another voice.");
+          else setNotice("Tap the blue circle to hear your guidance, or read it below.");
         }
       }
     } catch {
@@ -183,6 +197,8 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     conversationRequest.current = controller;
     const history = messages.slice(-12).map((item) => ({ role: item.role, content: item.content.slice(0, 1200) }));
     setSending(true);
+    setCoachStopped(false);
+    pendingMessageRef.current = message;
     setDraft("");
     setError(null);
     setMessages((previous) => [...previous.slice(-10), { role: "user", content: message }]);
@@ -200,7 +216,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       const text = reply.text.trim();
       setMessages((previous) => [...previous, { role: "assistant", content: text }]);
       if (config.speech_available) {
-        if (document.hidden) setNotice("Your guidance is ready. Press Play when you return.");
+        if (document.hidden) setNotice("Your guidance is ready. Tap the blue circle when you return.");
         else void playText(text, voice);
       }
     } catch {
@@ -210,6 +226,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         setMessages((previous) => previous.slice(0, -1));
       }
     } finally {
+      if (conversationRequest.current === controller) pendingMessageRef.current = null;
       if (!controller.signal.aborted && mounted.current) setSending(false);
     }
   };
@@ -268,6 +285,8 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     const controller = new AbortController();
     conversationRequest.current = controller;
     setLoading(true);
+    setPrepared(false);
+    setCoachStopped(false);
     setError(null);
     const load = async () => {
       try {
@@ -282,10 +301,18 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         if (controller.signal.aborted) return;
         const preferred = savedVoice(userId);
         const chosen = voices.some((item) => item.id === preferred) ? preferred! : voices.some((item) => item.id === payload.default_voice) ? payload.default_voice : voices[0].id;
-        setConfig({ ...payload, voices });
+        const accents = payload.accents?.filter((item) => item && ACCENTS.has(item.id) && typeof item.label === "string") || [BRITISH_ACCENT];
+        if (!accents.length) throw new Error("Voice unavailable");
+        const preferredAccent = savedAccent(userId);
+        const chosenAccent = accents.some((item) => item.id === preferredAccent) ? preferredAccent! : accents.some((item) => item.id === payload.default_accent) ? payload.default_accent! : accents[0].id;
+        accentRef.current = chosenAccent;
+        accentSupportedRef.current = Boolean(payload.accents?.length);
+        setConfig({ ...payload, voices, accents });
         setVoice(chosen);
+        setAccent(chosenAccent);
         let requestSteps = initialContext;
         if (!requestSteps.length) {
+          setPrepared(true);
           const sources = await insightVoiceRequest(async (signal) => {
             const result = await fetch(`/api/coach-insight/conversation-steps?${new URLSearchParams({ userId })}`, { cache: "no-store", signal });
             const sources: unknown = await result.json().catch(() => null);
@@ -298,7 +325,7 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         }
         if (!requestSteps.length) {
           if (payload.speech_available) {
-            if (document.hidden) setNotice("Your guidance is ready. Press Play when you return.");
+            if (document.hidden) setNotice("Your guidance is ready. Tap the blue circle when you return.");
             else void playText(EMPTY_GUIDANCE, chosen);
           }
           return;
@@ -315,9 +342,10 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         if (!result.ok || !validReply(reply)) throw new Error("Conversation unavailable");
         if (controller.signal.aborted || !mounted.current) return;
         const text = reply.text.trim();
+        setPrepared(true);
         setMessages([{ role: "assistant", content: text }]);
         if (payload.speech_available) {
-          if (document.hidden) setNotice("Your guidance is ready. Press Play when you return.");
+          if (document.hidden) setNotice("Your guidance is ready. Tap the blue circle when you return.");
           else void playText(text, chosen);
         }
       } catch {
@@ -338,15 +366,57 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   const latest = [...messages].reverse().find((item) => item.role === "assistant")?.content || (!loading && !context.length ? EMPTY_GUIDANCE : "");
   const previewing = playback === "playing" && spokenText === VOICE_PREVIEW;
   const busy = loading || sending;
+  const coachActive = loading || sending || playback === "preparing" || playback === "playing" || dictation.active;
+  const coachPreparing = loading || sending || playback === "preparing" || dictation.status === "connecting";
+  const coachLabel = coachActive ? "Stop coach" : "Start coach";
+  const coachControlDisabled = !coachActive && Boolean(config && !config.speech_available && !error);
+  const onCoachToggle = () => {
+    if (coachActive) {
+      conversationRequest.current?.abort();
+      stopDictationRef.current?.();
+      if (playback === "playing" && resources.current.audio) {
+        resources.current.audio.pause();
+        setPlayback("paused");
+      } else stopPlayback();
+      const pending = pendingMessageRef.current;
+      if (pending) {
+        setDraft(pending);
+        setMessages((previous) => previous[previous.length - 1]?.role === "user" && previous[previous.length - 1]?.content === pending ? previous.slice(0, -1) : previous);
+        pendingMessageRef.current = null;
+      }
+      setLoading(false);
+      setSending(false);
+      setCoachStopped(true);
+      setNotice("Coach stopped. Tap the blue circle to start again.");
+    } else if (!prepared) {
+      const channel = channelRef.current || createInsightAudioChannel();
+      channelRef.current = channel;
+      channel?.unlock();
+      setNotice(null);
+      setCoachStopped(false);
+      setAttempt((value) => value + 1);
+    } else if (latest) {
+      void playText(latest, voice);
+    }
+  };
   const orbState = dictation.status === "listening" ? "listening" : busy || playback === "preparing" || dictation.status === "connecting" ? "thinking" : playback === "playing" ? "speaking" : "idle";
-  const status = dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? !config ? "Connecting your voice…" : context.length ? "Bringing your small steps together…" : "Finding your small steps…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : "Open a small step to begin";
+  const status = coachStopped ? "Coach stopped" : dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? !config ? "Connecting your voice…" : context.length ? "Bringing your small steps together…" : "Finding your small steps…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : "Open a small step to begin";
 
   const changeVoice = (value: string) => {
     if (!config?.voices.some((item) => item.id === value)) return;
     stopPlayback();
     setVoice(value);
-    setNotice("Voice selected. Press Play to hear your guidance.");
+    setNotice("Voice selected. Tap the blue circle to hear your guidance.");
     try { window.localStorage.setItem(`hs_insight_voice:${userId}`, value); } catch { /* Voice choice remains available for this card. */ }
+  };
+
+  const changeAccent = (value: string) => {
+    if (!config?.accents?.some((item) => item.id === value)) return;
+    stopPlayback();
+    accentRef.current = value;
+    setAccent(value);
+    setNotice("Accent selected. Tap the blue circle to hear your coach.");
+    try { window.localStorage.setItem(`hs_insight_accent:${userId}`, value); } catch { /* The choice remains available for this card. */ }
   };
 
   if (typeof document === "undefined") return null;
@@ -354,18 +424,22 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   return createPortal(<div className={styles.backdrop}>
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Insight conversation" aria-describedby="insight-conversation-disclosure" className={styles.card}>
       <header className={styles.header}>
-        <div><p className={styles.eyebrow}>Insights · {context.length} {context.length === 1 ? "small step" : "small steps"}</p><h2 className={styles.title}>Let’s bring it together</h2></div>
+        <div className={styles.heading}><h2 className={styles.title}>Coach insight</h2><p className={styles.eyebrow}>{context.length} {context.length === 1 ? "small step" : "small steps"} to talk through</p></div>
         <button ref={closeRef} type="button" aria-label="Close conversation" className={styles.close} onClick={closeConversation}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </header>
       <div className={styles.voiceArea}>
-        <div className={styles.orbFrame} data-state={orbState} aria-hidden="true"><span className={styles.orbHalo} /><span className={styles.orb} /></div>
+        <button type="button" className={styles.orbFrame} data-state={orbState} aria-label={coachLabel} aria-pressed={coachActive} aria-busy={coachPreparing} disabled={coachControlDisabled} onClick={onCoachToggle}>
+          <span className={styles.orbHalo} aria-hidden="true" /><span className={styles.orb} aria-hidden="true" /><span className={styles.orbControl} aria-hidden="true"><Icon name={coachActive ? "stop" : "play"} /></span>
+        </button>
         <p role="status" className={styles.voiceStatus}>{status}</p>
+        <p className={styles.orbHint}>{coachControlDisabled ? "\u00a0" : coachActive ? "Tap to stop" : "Tap to start"}</p>
         <div className={styles.voicePicker}>
           <label className={styles.voiceChoice}>Voice <select aria-label="Voice" value={voice} disabled={!config || !config.speech_available || busy || dictation.active} onChange={(event) => changeVoice(event.target.value)}>{config?.voices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>) || <option value="marin">Marin</option>}</select></label>
           <button type="button" className={styles.voicePreview} aria-label={previewing ? "Stop voice preview" : "Preview voice"} title="Preview voice" disabled={!config?.speech_available || busy || playback === "preparing" || dictation.active} onClick={() => {
             if (previewing) stopPlayback();
             else void playText(VOICE_PREVIEW, voice, true);
           }}><Icon name={previewing ? "stop" : "play"} /></button>
+          <label className={styles.voiceChoice}>Accent <select aria-label="Accent" value={accent} disabled={!config || !config.speech_available || busy || dictation.active} onChange={(event) => changeAccent(event.target.value)}>{(config?.accents || [BRITISH_ACCENT]).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         </div>
         <p id="insight-conversation-disclosure" className={styles.disclosure}>AI-generated voice</p>
       </div>
@@ -383,10 +457,6 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         {!loading && !context.length ? <button type="button" className={`${styles.button} ${styles.primary}`} onClick={closeConversation}>Back to Insights</button> : null}
         {error && !messages.length ? <button type="button" className={`${styles.button} ${styles.primary}`} disabled={busy} onClick={() => setAttempt((value) => value + 1)}>Try again</button> : null}
         {latest ? <>
-          <button type="button" className={`${styles.button} ${styles.primary}`} disabled={busy || playback === "preparing" || dictation.active || !config?.speech_available} aria-label={playback === "playing" ? "Pause guidance" : playback === "paused" ? "Resume guidance" : "Play guidance"} onClick={() => {
-            if (playback === "playing") { resources.current.audio?.pause(); setPlayback("paused"); }
-            else void playText(latest, voice);
-          }}><Icon name={playback === "playing" ? "pause" : "play"} />{playback === "playing" ? "Pause" : playback === "paused" ? "Resume" : "Play"}</button>
           <button type="button" className={styles.button} aria-label="Replay guidance" disabled={busy || playback === "preparing" || dictation.active || !config?.speech_available} onClick={() => { void playText(latest, voice, true); }}><Icon name="replay" />Replay</button>
         </> : null}
         {interactive && messages.length ? <button type="button" aria-label={dictation.active ? "Stop listening" : "Speak your message"} aria-pressed={dictation.active} className={`${styles.button} ${dictation.active ? styles.micActive : ""}`} disabled={busy} onClick={() => {

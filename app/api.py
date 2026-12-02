@@ -8487,9 +8487,9 @@ def api_user_coach_insight_speech(user_id: int, request: Request, body: dict[str
     headers = {"Cache-Control": "private, no-store"}
     payload = body or {}
     try:
-        if set(payload) - {"text", "voice"}:
+        if set(payload) - {"text", "voice", "accent"}:
             raise ValueError("Choose a conversation message and an available voice.")
-        audio = generate_insight_speech(user_id, payload.get("text"), payload.get("voice"))
+        audio = generate_insight_speech(user_id, payload.get("text"), payload.get("voice"), payload.get("accent", "en-GB"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc), headers=headers) from exc
     except InsightConversationUnavailable as exc:

@@ -11,6 +11,7 @@ const CONFIG = {
   voices: VOICES.map(id => ({ id, label: id[0].toUpperCase() + id.slice(1) })),
   default_voice: 'marin', conversation_available: true, speech_available: true,
 };
+const ACCENTS = [{ id: 'en-GB', label: 'British English' }, { id: 'en-US', label: 'American English' }];
 const STEP = { pillarKey: 'purpose', conceptKey: 'values_alignment', guidanceGeneratedAt: '2026-12-02T10:00:00.123456Z' };
 const validBody = kind => kind === 'speech' ? { userId: '42', text: 'Choose one small step to try today.', voice: 'marin' } : { userId: '42', steps: [{ ...STEP }] };
 const methodFor = kind => kind === 'voice-config' ? 'GET' : 'POST';
@@ -120,6 +121,46 @@ test('speech streams audio with no-store and only forwards the selected supporte
     assert.match(response.headers.get('Content-Type'), /^audio\/mpeg/);
     assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
     assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [73, 68, 51, 5, 6, 7]);
+  }
+});
+
+test('speech forwards only a supported accent while keeping provider instructions private', async () => {
+  for (const accent of ['en-GB', 'en-US']) {
+    const response = await route('speech', async (_url, options) => {
+      assert.deepEqual(JSON.parse(options.body), { text: validBody('speech').text, voice: 'marin', accent });
+      assert.equal(options.headers['X-Session-Token'], 'member-session');
+      return upstream('speech');
+    })(request('speech', { body: { ...validBody('speech'), accent, instructions: 'Untrusted pronunciation request', locale: 'private' } }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  }
+  for (const accent of ['', null, 123, {}, 'en', 'en-AU', 'British', '../en-GB']) {
+    const response = await route('speech')(request('speech', { body: { ...validBody('speech'), accent } }));
+    assert.equal(response.status, 400, JSON.stringify(accent));
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  }
+});
+
+test('British and American accent options are bounded public configuration without provider data', async () => {
+  const expected = { ...CONFIG, accents: ACCENTS, default_accent: 'en-GB' };
+  const response = await route('voice-config', async () => Response.json({
+    ...expected, accents: ACCENTS.map(accent => ({ ...accent, instructions: 'PRIVATE INSTRUCTIONS' })),
+    private_key: 'PRIVATE KEY',
+  }))(request('voice-config'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), expected);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  for (const malformed of [
+    { accents: null, default_accent: 'en-GB' }, { accents: [], default_accent: 'en-GB' },
+    { accents: ACCENTS }, { default_accent: 'en-GB' },
+    { accents: ACCENTS, default_accent: 'en-AU' },
+    { accents: [{ id: 'en-GB', label: 'British English' }, { id: 'en-GB', label: 'Duplicate' }], default_accent: 'en-GB' },
+    { accents: [{ id: 'en-AU', label: 'Other accent' }], default_accent: 'en-AU' },
+    { accents: [{ id: 'en-GB', label: '' }], default_accent: 'en-GB' },
+    { accents: [{ id: 'en-GB', label: 'x'.repeat(81) }], default_accent: 'en-GB' },
+    { accents: [{ id: 'en-US', label: 'American English' }], default_accent: 'en-GB' },
+  ]) {
+    assert.equal((await route('voice-config', async () => Response.json({ ...CONFIG, ...malformed }))(request('voice-config'))).status, 502, JSON.stringify(malformed));
   }
 });
 
