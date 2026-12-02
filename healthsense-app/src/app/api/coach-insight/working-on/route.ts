@@ -13,7 +13,10 @@ export async function POST(request: Request) {
   const userId = String(body?.userId ?? cookieValue("hs_user_id")).trim();
   const pillarKey = String(body?.pillarKey || "").trim();
   const conceptKey = String(body?.conceptKey || "").trim();
-  if (!/^[1-9]\d*$/.test(userId) || !PILLARS.has(pillarKey) || !/^[a-z][a-z0-9_]{0,79}$/.test(conceptKey) || typeof body?.workingOn !== "boolean") {
+  const reference = body?.guidanceGeneratedAt;
+  const validReference = reference === undefined || (typeof reference === "string" && reference.length <= 40 &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(reference) && Number.isFinite(Date.parse(reference)));
+  if (!/^[1-9]\d*$/.test(userId) || !PILLARS.has(pillarKey) || !/^[a-z][a-z0-9_]{0,79}$/.test(conceptKey) || typeof body?.workingOn !== "boolean" || !validReference) {
     return NextResponse.json({ error: "Choose a valid concept to update." }, { status: 400, headers: PRIVATE_HEADERS });
   }
   const base = process.env.API_BASE_URL?.trim().replace(/\/+$/, "");
@@ -22,7 +25,8 @@ export async function POST(request: Request) {
     const response = await fetch(`${base}/api/v1/users/${encodeURIComponent(userId)}/coach-insight/working-on`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Session-Token": session },
-      body: JSON.stringify({ pillar_key: pillarKey, concept_key: conceptKey, working_on: body.workingOn }),
+      body: JSON.stringify({ pillar_key: pillarKey, concept_key: conceptKey, working_on: body.workingOn,
+        ...(reference ? { guidance_generated_at: reference } : {}) }),
       cache: "no-store", signal: request.signal,
     });
     if (!response.ok) {

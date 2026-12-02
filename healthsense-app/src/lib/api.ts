@@ -616,6 +616,11 @@ export type CoachInsightConcept = {
   answered_days_count?: number;
   elapsed_days?: number;
   evidence_end_date?: string | null;
+  evidence_signature?: string;
+  saved_guidance?: PillarProgressGuidance | null;
+  saved_at?: string | null;
+  source_week_start?: string | null;
+  source_through?: string | null;
 };
 
 export type CoachInsightReview = {

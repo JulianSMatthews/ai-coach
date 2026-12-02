@@ -75,6 +75,24 @@ test('working-on and undo forward only validated state and the member session', 
   }
 });
 
+test('bookmark saving forwards a server guidance reference without accepting client-written advice', async () => {
+  const req = request('POST', { body: {
+    userId: '42', pillarKey: 'purpose', conceptKey: 'values_alignment', workingOn: true,
+    guidanceGeneratedAt: '2026-11-18T10:00:00Z', action: 'CLIENT-WRITTEN ADVICE',
+    savedGuidance: { action: 'UNTRUSTED SNAPSHOT' },
+  } });
+  const response = await route('POST', async (url, options) => {
+    assert.equal(url, 'https://api.example.test/api/v1/users/42/coach-insight/working-on');
+    assert.deepEqual(JSON.parse(options.body), {
+      pillar_key: 'purpose', concept_key: 'values_alignment', working_on: true,
+      guidance_generated_at: '2026-11-18T10:00:00Z',
+    });
+    return Response.json({ user_id: 42, working_on_concepts: [] });
+  })(req);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+});
+
 test('malformed selection users, dates and concept filters fail before upstream access', async () => {
   for (const query of [
     '?userId=', '?userId=0', '?userId=-1', '?userId=abc', '?userId=42/../43',
@@ -92,6 +110,9 @@ test('malformed working-on requests fail before upstream access', async () => {
     {}, { ...valid, userId: '0' }, { ...valid, userId: '-1' }, { ...valid, userId: 'abc' },
     { ...valid, pillarKey: 'other' }, { ...valid, conceptKey: '../values' },
     { ...valid, workingOn: 'true' }, { ...valid, workingOn: 1 }, { ...valid, workingOn: null },
+    { ...valid, guidanceGeneratedAt: 123 }, { ...valid, guidanceGeneratedAt: 'not a timestamp' },
+    { ...valid, guidanceGeneratedAt: '2026-11-18' }, { ...valid, guidanceGeneratedAt: '2026-11-18T10:00:00' },
+    { ...valid, guidanceGeneratedAt: 'x'.repeat(101) },
     { pillarKey: 'purpose', conceptKey: 'values_alignment' },
   ]) {
     assert.equal((await route('POST')(request('POST', { body }))).status, 400, JSON.stringify(body));
@@ -119,7 +140,7 @@ test('unavailable configuration, upstream failures and malformed responses are s
     const unavailable = await route(method, undefined, { ADMIN_API_TOKEN: 'must-not-forward', ADMIN_USER_ID: '1' })(request(method));
     assert.equal(unavailable.status, 503);
     assert.ok(!(await unavailable.text()).includes('API_BASE_URL'));
-    for (const status of [401, 403, 404, 422, 500, 503]) {
+    for (const status of [401, 403, 404, 409, 422, 500, 503]) {
       const response = await route(method, async () => new Response('private upstream detail', { status }))(request(method));
       assert.equal(response.status, status);
       assert.equal(response.headers.get('Cache-Control'), 'private, no-store');

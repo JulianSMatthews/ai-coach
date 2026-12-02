@@ -94,7 +94,7 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
   vm.runInNewContext(guidanceCardCode, {
     exports: guidanceCardExports,
     require(name) {
-      return name === '@/lib/pillars' ? paletteExports : name === '@/components/PillarIcon' ? iconExports : require(name);
+      return name === '@/lib/pillars' ? paletteExports : name === '@/lib/pillarProgress' ? helperExports : name === '@/components/PillarIcon' ? iconExports : require(name);
     },
   });
   const exports = {};

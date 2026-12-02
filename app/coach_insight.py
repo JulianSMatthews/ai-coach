@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -17,9 +18,10 @@ from .pillar_config import pillar_label
 _PILLAR_ORDER = ("reflection", "purpose", "resilience", "recovery", "nutrition", "training")
 _INTRO_SOURCE_TYPES = ("app_intro", "assessment_intro")
 _INSIGHT_CACHE_KEY = "coach_home_insight_cache"
-_INSIGHT_REVIEW_VERSION = 10
+_INSIGHT_REVIEW_VERSION = 11
 _INSIGHT_FOCUS_LIMIT = 6
 _WORKING_ON_PREF_PREFIX = "insight_working_on:"
+_SNAPSHOT_VERSION = 1
 
 
 def _safe_int(value: Any) -> int | None:
@@ -101,12 +103,18 @@ def _concept_candidate(
         "scored_days_count": int(concept_row.get("scored_days_count") or 0),
         "elapsed_days": int(concept_row.get("elapsed_days") or 0),
         "target_label": str(concept_row.get("target_label") or "").strip() or None,
+        "evidence_signature": hashlib.sha256(json.dumps({
+            "pillar_key": str(pillar_row.get("pillar_key") or "").strip().lower(),
+            "through": anchor.isoformat(),
+            "concept": {key: value for key, value in concept_row.items()
+                        if key not in {"contribution_points", "weight_percent"}},
+        }, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest(),
     }
 
 
 def _review_concepts(user_id: int, anchor: date | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     through = min(anchor or tracker_today(), tracker_today())
-    progress = get_pillar_progress(int(user_id), anchor=through)
+    progress = get_pillar_progress(int(user_id), anchor=through, _coaching_context=True)
     candidates = [
         _concept_candidate(pillar, concept, anchor=through)
         for pillar in progress.get("pillars") or []
@@ -330,7 +338,7 @@ def _build_insight_result(
     if selected is None:
         selected = off_track[0] if off_track else None
     available = [_concept_payload(item, selected=item is selected) for item in off_track]
-    working_on = [_concept_payload(item) for item in sorted(candidates, key=_concept_rank) if item.get("is_working_on")]
+    working_on = _working_on_payloads(int(user_id), candidates)
     selected_payload = next((item for item in available if item["is_selected"]), {})
     return {
         "user_id": int(user_id),
@@ -379,6 +387,7 @@ def _concept_payload(item: dict[str, Any], *, selected: bool = False) -> dict[st
         "scored_days_count": item.get("scored_days_count", 0),
         "elapsed_days": item.get("elapsed_days", 0),
         "evidence_end_date": item.get("evidence_end_date"),
+        "evidence_signature": item.get("evidence_signature"),
     }
 
 
@@ -453,37 +462,204 @@ def _working_on_pref_key(pillar_key: str, concept_key: str) -> str:
     return _WORKING_ON_PREF_PREFIX + hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
-def _write_working_on_preference(user_id: int, pillar_key: str, concept_key: str, working_on: bool) -> None:
-    """Atomic per-concept writes preserve other tabs' independent focus choices."""
+def _valid_saved_guidance(result: Any, pillar_key: str, concept_key: str) -> bool:
+    from .pillar_progress import _valid_action
+
+    expected = {"pillar_key", "concept_key", "concept_label", "week_start", "through",
+                "source", "generated_at", "cached", "action"}
+    if not isinstance(result, dict) or set(result) != expected:
+        return False
+    if (result.get("pillar_key") != pillar_key or result.get("concept_key") != concept_key
+            or result.get("source") != "ai" or not _valid_action(result.get("action"))
+            or not isinstance(result.get("cached"), bool)
+            or not isinstance(result.get("generated_at"), str) or not result["generated_at"].strip()
+            or not isinstance(result.get("concept_label"), str) or not result["concept_label"].strip()):
+        return False
+    try:
+        start = date.fromisoformat(result.get("week_start"))
+        through = date.fromisoformat(result.get("through"))
+    except (TypeError, ValueError):
+        return False
+    return start <= through
+
+
+def _saved_snapshot(preference: dict[str, Any]) -> dict[str, Any] | None:
+    """Accept only complete snapshots written by the bookmark operation."""
+    snapshot = preference.get("snapshot")
+    if preference.get("working_on") is not True or preference.get("snapshot_version") != _SNAPSHOT_VERSION or not isinstance(snapshot, dict):
+        return None
+    pillar_key, concept_key = preference.get("pillar_key"), preference.get("concept_key")
+    if (snapshot.get("pillar_key") != pillar_key or snapshot.get("concept_key") != concept_key
+            or not isinstance(snapshot.get("label"), str) or not snapshot["label"].strip()
+            or snapshot.get("status") not in {"off_track", "on_track", "unlogged", "not_applicable"}
+            or not isinstance(snapshot.get("saved_at"), str) or not snapshot["saved_at"].strip()):
+        return None
+    score = snapshot.get("score")
+    if score is not None and (isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 100):
+        return None
+    guidance = snapshot.get("saved_guidance")
+    if guidance is not None and not _valid_saved_guidance(guidance, pillar_key, concept_key):
+        return None
+    if guidance is not None and (snapshot.get("source_week_start") != guidance["week_start"]
+                                 or snapshot.get("source_through") != guidance["through"]):
+        return None
+    return {**snapshot, "is_selected": False, "is_working_on": True}
+
+
+def _cached_guidance(user_id: int, pillar_key: str, concept_key: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    from .pillar_progress import _cache_key, _PROMPT_VERSION
+
+    cached = _get_json_pref(int(user_id), _cache_key(pillar_key, concept_key)) or {}
+    result = cached.get("result")
+    if cached.get("prompt_version") != _PROMPT_VERSION or not _valid_saved_guidance(result, pillar_key, concept_key):
+        return None, cached
+    return dict(result), cached
+
+
+def _generation_concept_snapshot(
+    user_id: int, pillar_key: str, concept_key: str, guidance: dict[str, Any], cached: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Recover the facts used for the step without asking the model to run."""
+    from .pillar_progress import _PROMPT_VERSION
+
+    context = cached.get("concept_snapshot")
+    if not isinstance(context, dict):
+        # Old caches did not retain their generation context. It is safe to use
+        # current facts only when the exact coaching evidence hash still matches.
+        progress = get_pillar_progress(int(user_id), _coaching_context=True)
+        pillar = next((item for item in progress.get("pillars", []) if item.get("pillar_key") == pillar_key), None)
+        concept = next((item for item in (pillar or {}).get("concepts", []) if item.get("concept_key") == concept_key), None)
+        if concept is None:
+            return None
+        context = {"week": progress["week"], "pillar_key": pillar_key, "pillar_label": pillar["label"],
+                   "concept": {key: value for key, value in concept.items() if key not in {"contribution_points", "weight_percent"}}}
+    signature = hashlib.sha256(json.dumps({"version": _PROMPT_VERSION, "context": context}, sort_keys=True).encode()).hexdigest()
+    if signature != cached.get("signature"):
+        return None
+    if (context.get("pillar_key") != pillar_key or not isinstance(context.get("concept"), dict)
+            or context["concept"].get("concept_key") != concept_key
+            or (context.get("week") or {}).get("start") != guidance["week_start"]
+            or (context.get("week") or {}).get("through") != guidance["through"]):
+        return None
+    return context
+
+
+def _bookmark_snapshot(
+    user_id: int, candidate: dict[str, Any], progress: dict[str, Any], guidance_generated_at: str | None,
+) -> dict[str, Any]:
+    pillar_key, concept_key = candidate["pillar_key"], candidate["concept_key"]
+    guidance, cached = _cached_guidance(int(user_id), pillar_key, concept_key)
+    if guidance_generated_at is not None and (not isinstance(guidance_generated_at, str) or not guidance_generated_at.strip()):
+        raise ValueError("Choose a generated small step before saving this concept.")
+    if guidance_generated_at is not None and (guidance is None or guidance.get("generated_at") != guidance_generated_at):
+        raise ValueError("This small step has changed. Refresh insights and select the card again before saving.")
+    context = _generation_concept_snapshot(int(user_id), pillar_key, concept_key, guidance, cached) if guidance else None
+    if guidance_generated_at is not None and context is None:
+        raise ValueError("This small step has changed. Refresh insights and select the card again before saving.")
+    if context is not None:
+        generation_candidate = _concept_candidate({"pillar_key": pillar_key, "label": context.get("pillar_label")},
+                                                  context["concept"], anchor=date.fromisoformat(guidance["through"]))
+        if guidance_generated_at is not None or generation_candidate["evidence_signature"] == candidate["evidence_signature"]:
+            candidate = generation_candidate
+        else:
+            guidance = None
+    else:
+        # Older clients may save a concept before requesting a step. Preserve
+        # their choice without starting AI or attaching unrelated cached advice.
+        guidance = None
+    snapshot = _concept_payload(candidate)
+    snapshot.update({
+        "is_selected": False, "is_working_on": True,
+        "saved_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "source_week_start": guidance["week_start"] if guidance else (progress.get("week") or {}).get("start"),
+        "source_through": guidance["through"] if guidance else (progress.get("week") or {}).get("through"),
+        "saved_guidance": guidance,
+    })
+    return snapshot
+
+
+def _working_on_payloads(user_id: int, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Saved cards retain their original facts even outside the live pool."""
+    current = {_concept_identity(item): item for item in candidates}
+    result = []
+    for preference in _read_working_on_preferences(int(user_id)):
+        if preference.get("working_on") is not True:
+            continue
+        snapshot = _saved_snapshot(preference)
+        if snapshot is not None:
+            result.append(snapshot)
+            continue
+        candidate = current.get(_concept_identity(preference))
+        if candidate is not None:
+            # Reading old flags is deliberately read-only; an explicit save can
+            # upgrade them to a permanent snapshot once a step is available.
+            payload = _concept_payload(candidate)
+            guidance, cached = _cached_guidance(int(user_id), candidate["pillar_key"], candidate["concept_key"])
+            if guidance and isinstance(cached.get("concept_snapshot"), dict):
+                context = _generation_concept_snapshot(int(user_id), candidate["pillar_key"], candidate["concept_key"], guidance, cached)
+                if context is not None:
+                    payload = _concept_payload(_concept_candidate(
+                        {"pillar_key": candidate["pillar_key"], "label": context.get("pillar_label")},
+                        context["concept"], anchor=date.fromisoformat(guidance["through"])))
+                    payload["saved_guidance"] = guidance
+            payload["is_working_on"] = True
+            result.append(payload)
+    return sorted(result, key=lambda item: (item.get("saved_at") or "", _pillar_rank(item["pillar_key"]), item["label"], item["concept_key"]), reverse=True)
+
+
+def _write_working_on_preference(
+    user_id: int, pillar_key: str, concept_key: str, working_on: bool, *, snapshot: dict[str, Any] | None = None,
+) -> None:
+    """Atomically preserve the first saved step until it is explicitly removed."""
     from sqlalchemy.dialects.postgresql import insert as postgres_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
     key = _working_on_pref_key(pillar_key, concept_key)
-    raw = json.dumps({"pillar_key": pillar_key, "concept_key": concept_key, "working_on": working_on}, sort_keys=True)
+    payload = {"pillar_key": pillar_key, "concept_key": concept_key, "working_on": working_on}
+    if working_on and snapshot is not None:
+        payload.update({"snapshot_version": _SNAPSHOT_VERSION, "snapshot": snapshot})
     updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     with SessionLocal() as session:
         insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else postgres_insert
-        statement = insert(UserPreference).values(user_id=int(user_id), key=key, value=raw, updated_at=updated_at)
-        statement = statement.on_conflict_do_update(
-            index_elements=[UserPreference.user_id, UserPreference.key],
-            set_={"value": raw, "updated_at": updated_at},
-        )
-        session.execute(statement)
+        placeholder = json.dumps({"pillar_key": pillar_key, "concept_key": concept_key, "working_on": False}, sort_keys=True)
+        session.execute(insert(UserPreference).values(user_id=int(user_id), key=key, value=placeholder, updated_at=updated_at)
+                        .on_conflict_do_nothing(index_elements=[UserPreference.user_id, UserPreference.key]))
+        row = session.execute(select(UserPreference).where(UserPreference.user_id == int(user_id), UserPreference.key == key).with_for_update()).scalar_one()
+        try:
+            existing = json.loads(row.value or "{}")
+        except (TypeError, ValueError):
+            existing = {}
+        existing_snapshot = _saved_snapshot(existing) if isinstance(existing, dict) else None
+        preserve_existing = (working_on and existing_snapshot is not None
+                             and (existing_snapshot.get("saved_guidance") is not None
+                                  or snapshot is None or snapshot.get("saved_guidance") is None))
+        if not preserve_existing:
+            row.value = json.dumps(payload, sort_keys=True)
+            row.updated_at = updated_at
         session.commit()
 
 
-def set_concept_working_on(user_id: int, pillar_key: str, concept_key: str, working_on: bool) -> dict[str, Any]:
+def set_concept_working_on(
+    user_id: int, pillar_key: str, concept_key: str, working_on: bool, guidance_generated_at: str | None = None,
+) -> dict[str, Any]:
     """Save a member's focus without generating advice or changing their scores."""
     if not isinstance(working_on, bool):
         raise ValueError("working_on must be true or false.")
     pillar_key = str(pillar_key or "").strip().lower()
     concept_key = str(concept_key or "").strip().lower()
-    candidates, _ = _review_concepts(int(user_id))
+    candidates, progress = _review_concepts(int(user_id))
     identity = f"{pillar_key}:{concept_key}"
     selected = next((item for item in candidates if _concept_identity(item) == identity), None)
-    if selected is None:
+    existing = next((item for item in _read_working_on_preferences(int(user_id)) if _concept_identity(item) == identity and item.get("working_on") is True), None)
+    if selected is None and existing is None:
         raise ValueError("Choose a current concept from one of your selected pillars.")
-    _write_working_on_preference(int(user_id), pillar_key, concept_key, working_on)
+    snapshot = None
+    existing_snapshot = _saved_snapshot(existing or {})
+    if working_on and (existing_snapshot is None or (existing_snapshot.get("saved_guidance") is None and guidance_generated_at is not None)):
+        if selected is None:
+            raise ValueError("Choose a current concept before saving a small step.")
+        snapshot = _bookmark_snapshot(int(user_id), selected, progress, guidance_generated_at)
+    _write_working_on_preference(int(user_id), pillar_key, concept_key, working_on, snapshot=snapshot)
     keys = _working_on_concept_keys(int(user_id))
     for candidate in candidates:
         candidate["is_working_on"] = _concept_identity(candidate) in keys
@@ -541,7 +717,7 @@ def _cached_selection_matches(result: dict[str, Any], candidates: list[dict[str,
     """A valid context hash must never preserve an older or truncated ranking."""
     ranked = _lowest_scoring_concepts(candidates)
     expected = [_concept_payload(item, selected=index == 0) for index, item in enumerate(ranked)]
-    working_on = [_concept_payload(item) for item in sorted(candidates, key=_concept_rank) if item.get("is_working_on")]
+    working_on = _working_on_payloads(int(user_id), candidates)
     review = result.get("review") or {}
     if not isinstance(review, dict):
         return False

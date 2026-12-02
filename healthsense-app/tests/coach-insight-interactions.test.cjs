@@ -37,13 +37,22 @@ function ai(body, extra = {}) {
   return {
     source: 'ai', pillar_key: body.pillarKey, concept_key: body.conceptKey,
     concept_label: body.conceptKey, week_start: '2026-11-16', through: '2026-11-18',
-    cached: false, generated_at: '2026-11-18T10:00:00',
+    cached: false, generated_at: '2026-11-18T10:00:00Z',
     action: `AI step for ${body.conceptKey}.`, ...extra,
   };
 }
 
-function componentHarness(componentPath, request, initialProps = {}) {
+function componentHarness(componentPath, request, initialProps = {}, options = {}) {
   const instances = new Map(), modules = new Map(), hosts = new Map(), calls = [], renders = [], frames = [];
+  const storageValues = options.storage || new Map();
+  const storage = {
+    getItem: key => storageValues.has(String(key)) ? storageValues.get(String(key)) : null,
+    setItem: (key, value) => storageValues.set(String(key), String(value)),
+    removeItem: key => storageValues.delete(String(key)),
+    clear: () => storageValues.clear(),
+    key: index => [...storageValues.keys()][index] ?? null,
+    get length() { return storageValues.size; },
+  };
   const timers = new Map();
   let clock = 0, nextTimer = 1;
   const schedule = (fn, delay = 0) => { const id = nextTimer++; timers.set(id, { fn, due: clock + delay }); return id; };
@@ -94,7 +103,9 @@ function componentHarness(componentPath, request, initialProps = {}) {
       exports, AbortController, URLSearchParams, Date, Error, fetch: fetcher,
       setTimeout: schedule, clearTimeout: cancel,
       requestAnimationFrame: fn => frames.push(fn),
-      window: { matchMedia: () => ({ matches: reducedMotion }), setTimeout: schedule, clearTimeout: cancel },
+      sessionStorage: storage,
+      window: { matchMedia: () => ({ matches: reducedMotion }), setTimeout: schedule, clearTimeout: cancel,
+        sessionStorage: storage, addEventListener() {}, removeEventListener() {} },
       require(name) {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
@@ -172,6 +183,9 @@ function componentHarness(componentPath, request, initialProps = {}) {
     rows: () => all(tree, node => node.type === 'article').map(node => ({
       label: node.props['aria-label'], text: text(node), className: node.props.className,
       description: node.props['aria-roledescription'],
+      headerText: text([node.props.children].flat(Infinity).find(child => all(child, element => element.type === 'h2').length)),
+      headerButtons: all([node.props.children].flat(Infinity).find(child => all(child, element => element.type === 'h2').length), child => child.type === 'button').map(child => child.props['aria-label'] || text(child).trim()),
+      bodyText: all(node, child => child.props?.role === 'region').map(text).join(' '),
     })),
     cards: () => all(tree, node => node.type === 'article').map(canonical),
     guidanceRegions: () => all(tree, node => node.props?.role === 'region').map(node => ({
@@ -240,11 +254,11 @@ function componentHarness(componentPath, request, initialProps = {}) {
   };
 }
 
-function harness(reviewRequest = async () => sample(), coachRequest = async body => ai(body), props = {}, workingRequest = async () => sample()) {
+function harness(reviewRequest = async () => sample(), coachRequest = async body => ai(body), props = {}, workingRequest = async () => sample(), options = {}) {
   return componentHarness('src/components/CoachInsightPanel.tsx', (url, options, attempt) => url === '/api/coach-insight/working-on'
     ? workingRequest(JSON.parse(options.body), options, attempt)
     : options.method === 'POST' ? coachRequest(JSON.parse(options.body), options, attempt)
-    : reviewRequest(url, options, attempt), props);
+    : reviewRequest(url, options, attempt), props, options);
 }
 const coachingCalls = h => h.calls.filter(call => call.url === '/api/pillar-progress/coaching');
 const workingCalls = h => h.calls.filter(call => call.url === '/api/coach-insight/working-on');
@@ -262,6 +276,10 @@ test('Insight validates selection and shows scores without generating until a cu
   assert.equal(reviewCalls(h)[0].url, '/api/coach-insight?userId=42');
   assert.equal(coachingCalls(h).length, 0);
   assert.match(h.rows()[0].text, /20\s*\/\s*100/);
+  assert.match(h.rows()[0].headerText, /Concept 1.*20\s*\/\s*100/);
+  assert.ok(h.rows()[0].headerButtons.includes('Save Concept 1 to Tagged'));
+  assert.doesNotMatch(h.rows()[0].bodyText, /20\s*\/\s*100|Working on this/);
+  assert.doesNotMatch(h.text(), /Working on this|Stop working on this/);
   assert.ok(h.buttons().some(button => button.label.startsWith('Refresh insights')));
   assert.doesNotMatch(h.text(), /AI step|PRIVATE TARGET|HIDDEN INSIGHT/);
   await h.click('Get small step', 'Concept 1: off track');
@@ -347,21 +365,22 @@ test('swiping waits for a settled card and never generates intermediate cards', 
   assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), ['concept_3', 'concept_1']);
 });
 
-test('programmatic carousel scrolls and post-save resets do not generate steps', async t => {
+test('programmatic carousel scrolls and post-save resets never generate replacement suggestions', async t => {
   let data = sample();
   const h = harness(async () => structuredClone(data), undefined, {}, async () => {
     const marked = data.available_concepts[0];
     data.available_concepts = [data.available_concepts[1]];
-    data.working_on_concepts = [{ ...marked, is_working_on: true }];
+    data.working_on_concepts = [{ ...marked, is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+      saved_guidance: ai({ pillarKey: marked.pillar_key, conceptKey: marked.concept_key }) }];
     data.review.focus_count = 1; data.review.working_on_count = 1;
     return structuredClone(data);
   });
   t.after(() => h.unmount()); await h.flush();
   await h.scrollConcepts(0, { userInitiated: false }); await h.advanceTime(200);
   assert.equal(coachingCalls(h).length, 0);
-  await h.click('Working on this', 'Concept 1: off track');
+  await h.click('Save Concept 1 to Tagged', 'Concept 1: off track');
   await h.scrollConcepts(0, { userInitiated: false }); await h.advanceTime(200);
-  assert.equal(coachingCalls(h).length, 0);
+  assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), ['concept_1']);
   assert.deepEqual(h.rows().map(row => row.label), ['Concept 2: off track']);
 });
 
@@ -568,13 +587,17 @@ test('first-day and cross-month selections accept action-only responses for the 
   }
 });
 
-test('Working on this persists a concept, frees its suggestion slot and supports undo', async t => {
+test('bookmark preserves the exact displayed step in Tagged, frees its suggestion slot and supports removal', async t => {
   let data = sample();
   const saved = structuredClone(data.available_concepts[0]);
-  const h = harness(async () => structuredClone(data), undefined, {}, async body => {
+  const frozen = ai({ pillarKey: 'purpose', conceptKey: 'concept_1' }, { action: 'THE EXACT STEP THE MEMBER SAVED' });
+  const h = harness(async () => structuredClone(data), async body => ai(body, { action: frozen.action }), {}, async body => {
+    assert.equal(body.action, undefined, 'Clients cannot supply their own saved advice');
+    assert.equal(body.savedGuidance, undefined);
     if (body.workingOn) {
+      assert.equal(body.guidanceGeneratedAt, frozen.generated_at);
       data.available_concepts = [data.available_concepts[1]];
-      data.working_on_concepts = [{ ...saved, is_working_on: true }];
+      data.working_on_concepts = [{ ...saved, is_working_on: true, saved_at: '2026-11-18T10:01:00Z', saved_guidance: frozen }];
       data.review.focus_count = 1; data.review.working_on_count = 1;
     } else {
       data.available_concepts = [{ ...saved, is_working_on: false }, ...data.available_concepts];
@@ -584,22 +607,171 @@ test('Working on this persists a concept, frees its suggestion slot and supports
     return structuredClone(data);
   });
   t.after(() => h.unmount()); await h.flush();
-  await h.click('Working on this', 'Concept 1: off track');
-  assert.deepEqual(JSON.parse(workingCalls(h)[0].options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'concept_1', workingOn: true });
-  assert.equal(coachingCalls(h).length, 0);
+  await h.click('Get small step', 'Concept 1: off track');
+  assert.ok(h.text().includes(frozen.action));
+  await h.click('Save Concept 1 to Tagged', 'Concept 1: off track');
+  assert.deepEqual(JSON.parse(workingCalls(h)[0].options.body), {
+    userId: '42', pillarKey: 'purpose', conceptKey: 'concept_1', workingOn: true, guidanceGeneratedAt: frozen.generated_at,
+  });
+  assert.equal(coachingCalls(h).length, 1);
   assert.ok(!h.rows().some(row => row.label === 'Concept 1: off track'));
-  await h.click('Working on');
-  assert.ok(h.rows().some(row => row.text.includes('Concept 1')));
-  assert.equal(coachingCalls(h).length, 0);
-  await h.click('Stop working on this');
+  await h.click('Tagged');
+  assert.ok(h.text().includes(frozen.action));
+  assert.ok(h.rows().some(row => row.headerButtons.includes('Remove Concept 1 from Tagged')));
+  assert.equal(coachingCalls(h).length, 1);
+  await h.click('Suggested');
+  await h.click('Tagged');
+  assert.ok(h.text().includes(frozen.action));
+  assert.equal(coachingCalls(h).length, 1);
+  data.review.week_start_date = '2026-11-23'; data.review.through_date = '2026-11-25';
+  await h.click('Refresh insights');
+  await h.click('Tagged');
+  assert.ok(h.text().includes(frozen.action), 'Saved advice is a snapshot, not current-week generation');
+  assert.equal(coachingCalls(h).length, 1);
+  const reopened = harness(async () => structuredClone(data), async () => assert.fail('Opening Tagged must use the server snapshot'));
+  t.after(() => reopened.unmount()); await reopened.flush(); await reopened.click('Tagged');
+  assert.ok(reopened.text().includes(frozen.action));
+  assert.match(reopened.rows()[0].headerText, /Concept 1.*20\s*\/\s*100/);
+  assert.equal(coachingCalls(reopened).length, 0);
+  await h.click('Remove Concept 1 from Tagged');
   assert.equal(JSON.parse(workingCalls(h)[1].options.body).workingOn, false);
   await h.click('Suggested');
   assert.deepEqual(h.rows().map(row => row.label), ['Concept 1: off track', 'Concept 2: off track']);
-  await h.click('Refresh insights');
-  assert.equal(coachingCalls(h).length, 0);
+  assert.equal(coachingCalls(h).length, 1);
 });
 
-test('Working on restores saved concepts and unscored saved concepts do not generate AI', async t => {
+test('unsaved small steps survive Tagged tab navigation and remount within the same member reporting period', async t => {
+  const storage = new Map();
+  const first = harness(async () => sample(), async body => ai(body, { action: 'KEEP THIS STEP WHILE NAVIGATING' }), {}, undefined, { storage });
+  t.after(() => first.unmount()); await first.flush();
+  await first.click('Get small step', 'Concept 1: off track');
+  assert.ok(first.text().includes('KEEP THIS STEP WHILE NAVIGATING'));
+  await first.click('Tagged');
+  await first.click('Suggested');
+  assert.ok(first.text().includes('KEEP THIS STEP WHILE NAVIGATING'));
+  assert.equal(coachingCalls(first).length, 1);
+  first.unmount();
+  const remounted = harness(async () => sample(), async () => assert.fail('Remount should reuse the generated step'), {}, undefined, { storage });
+  t.after(() => remounted.unmount()); await remounted.flush();
+  assert.ok(remounted.text().includes('KEEP THIS STEP WHILE NAVIGATING'));
+  assert.equal(coachingCalls(remounted).length, 0);
+});
+
+test('returning to Insight restores the Tagged tab and selected saved concept without generation', async t => {
+  const storage = new Map();
+  const data = sample({ offTrackCount: 2, focusCount: 0 });
+  data.review.working_on_count = 2;
+  data.working_on_concepts = sample().available_concepts.map(concept => ({
+    ...concept, is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+    saved_guidance: ai({ pillarKey: concept.pillar_key, conceptKey: concept.concept_key }, {
+      action: `SAVED STEP FOR ${concept.label}`,
+    }),
+  }));
+  const first = harness(async () => structuredClone(data), undefined, {}, undefined, { storage });
+  await first.flush(); await first.click('Tagged'); await first.click('Show Concept 2');
+  assert.equal(coachingCalls(first).length, 0); first.unmount();
+  const reopened = harness(async () => structuredClone(data), async () => assert.fail('Returning must use saved guidance'), {}, undefined, { storage });
+  t.after(() => reopened.unmount()); await reopened.flush();
+  assert.ok(reopened.buttons().find(button => button.label === 'Tagged').pressed);
+  assert.deepEqual(reopened.buttons().filter(button => button.current === 'true').map(button => button.label), ['Show Concept 2']);
+  assert.equal(reopened.carousel().scrollLeft, reopened.carousel().offsets[1]);
+  assert.ok(reopened.text().includes('SAVED STEP FOR Concept 2'));
+  assert.equal(coachingCalls(reopened).length, 0);
+});
+
+test('switching to Tagged during a bookmark write preserves the newer tab choice on remount', async t => {
+  const storage = new Map();
+  let data = sample(), completeSave;
+  const original = structuredClone(data.available_concepts[0]);
+  const h = harness(async () => structuredClone(data), undefined, {}, () => new Promise(resolve => { completeSave = resolve; }), { storage });
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Save Concept 1 to Tagged');
+  await h.click('Tagged');
+  data.available_concepts.shift(); data.review.focus_count = 1; data.review.working_on_count = 1;
+  data.working_on_concepts = [{
+    ...original, is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+    saved_guidance: ai({ pillarKey: 'purpose', conceptKey: 'concept_1' }),
+  }];
+  completeSave(structuredClone(data)); await h.flush();
+  assert.ok(h.buttons().find(button => button.label === 'Tagged').pressed);
+  h.unmount();
+  const reopened = harness(async () => structuredClone(data), async () => assert.fail('Saved advice must not regenerate'), {}, undefined, { storage });
+  t.after(() => reopened.unmount()); await reopened.flush();
+  assert.ok(reopened.buttons().find(button => button.label === 'Tagged').pressed);
+  assert.match(reopened.text(), /AI step for concept_1/);
+  assert.equal(coachingCalls(reopened).length, 0);
+});
+
+test('session-persisted generated steps remain isolated by member and reporting period', async t => {
+  const storage = new Map();
+  const first = harness(async () => sample(), async body => ai(body, { action: 'PRIVATE MEMBER42 STEP' }), {}, undefined, { storage });
+  await first.flush(); await first.click('Get small step', 'Concept 1: off track'); first.unmount();
+  const other = harness(async () => sample({ userId: 43 }), undefined, { userId: '43' }, undefined, { storage });
+  t.after(() => other.unmount()); await other.flush();
+  assert.doesNotMatch(other.text(), /PRIVATE MEMBER42/);
+  assert.equal(coachingCalls(other).length, 0);
+  const nextWeekData = sample(); nextWeekData.review.week_start_date = '2026-11-23'; nextWeekData.review.through_date = '2026-11-25';
+  const nextWeek = harness(async () => nextWeekData, undefined, {}, undefined, { storage });
+  t.after(() => nextWeek.unmount()); await nextWeek.flush();
+  assert.doesNotMatch(nextWeek.text(), /PRIVATE MEMBER42/);
+  assert.equal(coachingCalls(nextWeek).length, 0);
+});
+
+test('malformed browser cache is ignored without preventing card selection', async t => {
+  const storage = new Map();
+  const first = harness(async () => sample(), undefined, {}, undefined, { storage });
+  await first.flush(); await first.click('Get small step', 'Concept 1: off track'); first.unmount();
+  assert.ok(storage.size > 0);
+  for (const key of storage.keys()) storage.set(key, 'not JSON');
+  const next = harness(async () => sample(), undefined, {}, undefined, { storage });
+  t.after(() => next.unmount()); await next.flush();
+  assert.ok(!next.roles().includes('alert'));
+  assert.equal(coachingCalls(next).length, 0);
+  await next.click('Get small step', 'Concept 1: off track');
+  assert.match(next.rows()[0].text, /AI step for concept_1/);
+});
+
+test('refresh retains unchanged generated steps but changed evidence waits for a fresh selection', async t => {
+  let data = sample({ offTrackCount: 1 });
+  let generations = 0;
+  const h = harness(async () => structuredClone(data), async body => ai(body, {
+    action: ++generations === 1 ? 'STEP FOR THE ORIGINAL ANSWERS' : 'STEP FOR THE UPDATED ANSWERS',
+  }));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Get small step', 'Concept 1: off track');
+  await h.click('Refresh insights');
+  assert.ok(h.text().includes('STEP FOR THE ORIGINAL ANSWERS'));
+  assert.equal(coachingCalls(h).length, 1);
+  data.available_concepts[0].score = 35;
+  await h.click('Refresh insights');
+  assert.doesNotMatch(h.text(), /STEP FOR THE ORIGINAL ANSWERS/);
+  assert.equal(coachingCalls(h).length, 1);
+  await h.click('Get small step', 'Concept 1: off track');
+  assert.ok(h.text().includes('STEP FOR THE UPDATED ANSWERS'));
+  assert.equal(coachingCalls(h).length, 2);
+});
+
+test('saved historical or inactive concepts remain accessible with their original step outside the current review pool', async t => {
+  const data = sample({ offTrackCount: 0, onTrackCount: 0 });
+  data.working_on_concepts = [{
+    pillar_key: 'reflection', pillar_label: 'Reflection', concept_key: 'self_awareness', label: 'Original concept title',
+    score: 20, status: 'off_track', is_working_on: true, is_historical: true, saved_at: '2026-11-11T10:00:00Z',
+    saved_guidance: ai({ pillarKey: 'reflection', conceptKey: 'self_awareness' }, {
+      week_start: '2026-11-09', through: '2026-11-11', action: 'THE ORIGINAL SAVED HISTORICAL STEP',
+    }),
+  }];
+  data.review.working_on_count = 1;
+  const h = harness(async () => data); t.after(() => h.unmount()); await h.flush();
+  assert.ok(!h.roles().includes('alert'));
+  await h.click('Tagged');
+  assert.ok(h.text().includes('Original concept title'));
+  assert.ok(h.text().includes('THE ORIGINAL SAVED HISTORICAL STEP'));
+  assert.match(h.rows()[0].headerText, /20\s*\/\s*100/);
+  assert.equal(coachingCalls(h).length, 0);
+  assert.ok(!h.buttons().some(button => button.label.startsWith('Get small step')));
+});
+
+test('legacy unscored saved concepts remain removable without automatic AI generation', async t => {
   const data = sample({ offTrackCount: 0, onTrackCount: 1, unloggedCount: 1 });
   data.working_on_concepts = [{
     pillar_key: 'purpose', pillar_label: 'Purpose', concept_key: 'saved_concept', label: 'Saved concept',
@@ -607,23 +779,90 @@ test('Working on restores saved concepts and unscored saved concepts do not gene
   }];
   data.review.working_on_count = 1;
   const h = harness(async () => data); t.after(() => h.unmount()); await h.flush();
-  await h.click('Working on');
+  await h.click('Tagged');
   assert.ok(h.rows().some(row => row.text.includes('Saved concept')));
   assert.ok(!h.buttons().some(button => button.label.startsWith('Get small step')));
-  assert.ok(h.buttons().some(button => button.label.startsWith('Stop working on this')));
+  assert.ok(h.buttons().some(button => button.label.startsWith('Remove Saved concept from Tagged')));
   assert.equal(coachingCalls(h).length, 0);
 });
 
-test('a failed Working on update stays retryable and does not claim success', async t => {
+test('a legacy concept bookmark with saved_at gains a durable exact step only after explicit selection', async t => {
+  let data = sample({ offTrackCount: 1, focusCount: 0 });
+  data.review.working_on_count = 1;
+  data.working_on_concepts = [{ ...sample().available_concepts[0], is_working_on: true, saved_at: '2026-11-17T09:00:00Z' }];
+  const step = ai({ pillarKey: 'purpose', conceptKey: 'concept_1' }, { action: 'THE EXPLICITLY CHOSEN LEGACY STEP' });
+  const h = harness(async () => structuredClone(data), async () => step, {}, async body => {
+    assert.equal(body.workingOn, true);
+    assert.equal(body.guidanceGeneratedAt, step.generated_at);
+    data.working_on_concepts[0] = { ...data.working_on_concepts[0], saved_at: '2026-11-18T10:01:00Z', saved_guidance: step };
+    return structuredClone(data);
+  });
+  t.after(() => h.unmount()); await h.flush(); await h.click('Tagged');
+  assert.equal(coachingCalls(h).length, 0);
+  assert.equal(workingCalls(h).length, 0);
+  await h.click('Get small step');
+  assert.ok(h.text().includes(step.action));
+  assert.equal(coachingCalls(h).length, 1);
+  assert.equal(workingCalls(h).length, 1);
+  const reopened = harness(async () => structuredClone(data), async () => assert.fail('The upgraded bookmark must use its saved step'));
+  t.after(() => reopened.unmount()); await reopened.flush(); await reopened.click('Tagged');
+  assert.ok(reopened.text().includes(step.action));
+  assert.equal(coachingCalls(reopened).length, 0);
+});
+
+test('malformed or mismatched saved steps are never rendered for another concept', async t => {
+  for (const override of [
+    { source: 'library' }, { action: ' ' }, { concept_key: 'other_concept' },
+    { pillar_key: 'nutrition' }, { week_start: 'invalid' }, { through: '2026-11-31' },
+  ]) {
+    const data = sample({ offTrackCount: 1, focusCount: 0 });
+    data.review.working_on_count = 1;
+    data.working_on_concepts = [{
+      ...sample().available_concepts[0], is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+      saved_guidance: ai({ pillarKey: 'purpose', conceptKey: 'concept_1' }, { action: 'MISMATCHED SAVED PRIVATE STEP', ...override }),
+    }];
+    const h = harness(async () => data); t.after(() => h.unmount()); await h.flush();
+    assert.doesNotMatch(h.text(), /MISMATCHED SAVED PRIVATE STEP/);
+    assert.ok(h.roles().includes('alert'));
+    assert.equal(coachingCalls(h).length, 0);
+  }
+});
+
+test('a failed bookmark update stays retryable and does not discard its generated step', async t => {
   const h = harness(async () => sample(), undefined, {}, async () => Response.json({ error: 'Could not save your focus.' }, { status: 503 }));
-  t.after(() => h.unmount()); await h.flush(); await h.click('Working on this', 'Concept 1: off track');
+  t.after(() => h.unmount()); await h.flush(); await h.click('Save Concept 1 to Tagged', 'Concept 1: off track');
   assert.ok(h.roles().includes('alert'));
   assert.ok(h.rows().some(row => row.label === 'Concept 1: off track'));
-  assert.equal(coachingCalls(h).length, 0);
+  assert.match(h.rows()[0].text, /AI step for concept_1/);
+  assert.equal(coachingCalls(h).length, 1);
   assert.equal(workingCalls(h).length, 1);
 });
 
-test('all off-track concepts can be working on without making the review invalid', async t => {
+test('bookmark waits for its chosen step and member changes cancel generation before any write', async t => {
+  let pending;
+  const h = harness(async url => sample({ userId: Number(new URL(url, 'https://app.test').searchParams.get('userId')) }),
+    (body, options) => new Promise(resolve => { pending = { body, options, resolve }; }));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Save Concept 1 to Tagged', 'Concept 1: off track');
+  assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), ['concept_1']);
+  assert.equal(workingCalls(h).length, 0);
+  await h.update({ userId: '43' });
+  assert.equal(pending.options.signal.aborted, true);
+  pending.resolve(ai(pending.body, { action: 'OLD MEMBER STEP MUST NEVER BE SAVED' })); await h.flush();
+  assert.equal(workingCalls(h).length, 0);
+  assert.doesNotMatch(h.text(), /OLD MEMBER STEP/);
+});
+
+test('bookmark never writes a reference for invalid generated guidance', async t => {
+  const h = harness(async () => sample(), async body => ai(body, { concept_key: 'another_concept' }));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Save Concept 1 to Tagged', 'Concept 1: off track');
+  assert.ok(h.roles().includes('alert'));
+  assert.equal(coachingCalls(h).length, 1);
+  assert.equal(workingCalls(h).length, 0);
+});
+
+test('all off-track concepts can be tagged without making the review invalid', async t => {
   const data = sample({ offTrackCount: 1, focusCount: 0 });
   data.working_on_concepts = [{
     pillar_key: 'purpose', pillar_label: 'Purpose', concept_key: 'saved_concept', label: 'Saved concept',
@@ -633,19 +872,19 @@ test('all off-track concepts can be working on without making the review invalid
   const h = harness(async () => data); t.after(() => h.unmount()); await h.flush();
   assert.ok(!h.roles().includes('alert'));
   assert.equal(coachingCalls(h).length, 0);
-  await h.click('Working on');
+  await h.click('Tagged');
   assert.ok(h.rows().some(row => row.text.includes('Saved concept')));
   assert.equal(coachingCalls(h).length, 0);
   await h.click('Get small step');
   assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), ['saved_concept']);
 });
 
-test('member changes cancel a Working on write and ignore its late response', async t => {
+test('member changes cancel a bookmark write and ignore its late response', async t => {
   let pending;
   const h = harness(async url => sample({ userId: Number(new URL(url, 'https://app.test').searchParams.get('userId')) }), undefined, {},
     (body, options) => new Promise(resolve => { pending = { body, options, resolve }; }));
   t.after(() => h.unmount()); await h.flush();
-  await h.click('Working on this', 'Concept 1: off track');
+  await h.click('Save Concept 1 to Tagged', 'Concept 1: off track');
   await h.update({ userId: '43' });
   assert.equal(pending.options.signal.aborted, true);
   const old = sample();
@@ -654,7 +893,7 @@ test('member changes cancel a Working on write and ignore its late response', as
   old.review.working_on_count = 1;
   pending.resolve(old); await h.flush();
   assert.doesNotMatch(h.text(), /OLD MEMBER FOCUS/);
-  await h.click('Working on');
+  await h.click('Tagged');
   assert.doesNotMatch(h.text(), /OLD MEMBER FOCUS/);
-  assert.equal(coachingCalls(h).length, 0);
+  assert.equal(coachingCalls(h).length, 1);
 });

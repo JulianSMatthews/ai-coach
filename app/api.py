@@ -8424,7 +8424,7 @@ def api_user_coach_insight_working_on(
         raise HTTPException(status_code=403, detail="Admin app preview is read-only")
     payload = body or {}
     try:
-        return set_concept_working_on(user_id, payload.get("pillar_key"), payload.get("concept_key"), payload.get("working_on"))
+        return set_concept_working_on(user_id, payload.get("pillar_key"), payload.get("concept_key"), payload.get("working_on"), payload.get("guidance_generated_at"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

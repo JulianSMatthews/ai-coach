@@ -295,10 +295,11 @@ def get_concept_coaching(user_id: int, pillar_key: str, concept_key: str) -> dic
     except Exception as exc:
         raise CoachingUnavailableError("Coaching is unavailable right now. Please try this question again shortly.") from exc
     result = {**result_metadata,
-              "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+              "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
               "cached": False, "action": parsed["action"].strip()}
     try:
-        _write_cache(int(user_id), key, {"prompt_version": _PROMPT_VERSION, "signature": signature, "result": result})
+        _write_cache(int(user_id), key, {"prompt_version": _PROMPT_VERSION, "signature": signature,
+                                       "concept_snapshot": context, "result": result})
     except Exception as exc:
         raise CoachingUnavailableError("Coaching is unavailable right now. Please try this question again shortly.") from exc
     return result

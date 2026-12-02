@@ -28,11 +28,12 @@ class CoachInsightReviewTests(unittest.TestCase):
             copy.deepcopy(payload) for (owner, key), payload in self.prefs.items()
             if owner == user and key.startswith(insight._WORKING_ON_PREF_PREFIX)
         ]))
-        self.write_working_on = self.enterContext(patch.object(insight, "_write_working_on_preference", side_effect=lambda user, pillar, concept, working: self.prefs.update({
-            (user, insight._working_on_pref_key(pillar, concept)): {"pillar_key": pillar, "concept_key": concept, "working_on": working}
+        self.write_working_on = self.enterContext(patch.object(insight, "_write_working_on_preference", side_effect=lambda user, pillar, concept, working, snapshot=None: self.prefs.update({
+            (user, insight._working_on_pref_key(pillar, concept)): {"pillar_key": pillar, "concept_key": concept, "working_on": working,
+                **({"snapshot_version": insight._SNAPSHOT_VERSION, "snapshot": snapshot} if working and snapshot is not None else {})}
         })))
 
-    def progress_payload(self, _user, *, anchor=None):
+    def progress_payload(self, _user, *, anchor=None, _coaching_context=False):
         through = anchor or self.today
         week_start = through - timedelta(days=through.weekday())
         return {"week": {"start": week_start.isoformat(), "through": through.isoformat()}, "pillars": self.pillars}
@@ -78,7 +79,7 @@ class CoachInsightReviewTests(unittest.TestCase):
             "unlogged_count": 1, "not_applicable_count": 1,
             "evidence_start_date": self.today.isoformat(), "evidence_end_date": self.today.isoformat(),
         })
-        self.progress.assert_called_once_with(1, anchor=self.today)
+        self.progress.assert_called_once_with(1, anchor=self.today, _coaching_context=True)
 
     def test_six_globally_lowest_scores_can_all_come_from_one_pillar(self):
         self.add_pillar("reflection", [self.concept("reflection_low", score=60)])
@@ -185,7 +186,7 @@ class CoachInsightReviewTests(unittest.TestCase):
             "pillar_key", "pillar_label", "concept_key", "label", "is_selected", "status",
             "signal", "anchor_date", "score", "target_label",
             "is_working_on", "is_historical", "answered_days_count", "scored_days_count", "elapsed_days", "evidence_end_date",
-            "checkin_on_track", "on_track_basis",
+            "checkin_on_track", "on_track_basis", "evidence_signature",
         })
         for field in ("content", "matched_by", "guidance", "reflection", "reason", "latest_value"):
             self.assertNotIn(field, result)
@@ -262,11 +263,11 @@ class CoachInsightReviewTests(unittest.TestCase):
 
     def test_future_anchor_is_capped_at_today_and_historical_anchor_is_forwarded(self):
         self.result(anchor=self.today + timedelta(days=10))
-        self.progress.assert_called_once_with(1, anchor=self.today)
+        self.progress.assert_called_once_with(1, anchor=self.today, _coaching_context=True)
         self.progress.reset_mock()
         past = self.today - timedelta(days=8)
         result = self.result(anchor=past)
-        self.progress.assert_called_once_with(1, anchor=past)
+        self.progress.assert_called_once_with(1, anchor=past, _coaching_context=True)
         self.assertEqual(result["insight_date"], past.isoformat())
         self.assertEqual(result["review"]["week_start_date"], "2026-11-09")
         self.assertEqual(result["review"]["through_date"], past.isoformat())
@@ -336,18 +337,18 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.coaching.assert_not_called()
         self.library.assert_not_called()
 
-    def test_working_on_remains_visible_on_track_or_without_new_week_data(self):
+    def test_saved_concept_facts_stay_static_when_scores_or_week_data_change(self):
         concept = self.concept("values_alignment", score=0)
         self.add_pillar("purpose", [concept])
         insight.set_concept_working_on(1, "purpose", "values_alignment", True)
         concept["score"] = 100
         result = self.result()
-        self.assertEqual(result["working_on_concepts"][0]["score"], 100)
-        self.assertEqual(result["working_on_concepts"][0]["status"], "on_track")
+        self.assertEqual(result["working_on_concepts"][0]["score"], 0)
+        self.assertEqual(result["working_on_concepts"][0]["status"], "off_track")
         concept.update(self.concept("values_alignment", logged=False))
         result = self.result()
-        self.assertIsNone(result["working_on_concepts"][0]["score"])
-        self.assertEqual(result["working_on_concepts"][0]["scored_days_count"], 0)
+        self.assertEqual(result["working_on_concepts"][0]["score"], 0)
+        self.assertEqual(result["working_on_concepts"][0]["scored_days_count"], 1)
         self.assertEqual(insight.set_concept_working_on(1, "purpose", "values_alignment", False)["working_on_concepts"], [])
 
     def test_all_struggling_concepts_can_be_working_on_without_fabricating_a_replacement(self):
@@ -359,13 +360,14 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(result["review"]["off_track_count"], 1)
         self.assertEqual(result["review"]["status"], "off_track")
 
-    def test_saved_working_on_flags_do_not_reactivate_a_removed_pillar_or_concept(self):
+    def test_saved_snapshot_stays_visible_without_reactivating_removed_concepts(self):
         self.add_pillar("purpose", [self.concept("values_alignment", score=0)])
         insight.set_concept_working_on(1, "purpose", "values_alignment", True)
         self.pillars.clear()
         self.add_pillar("reflection", [self.concept("emotional_awareness", score=20)])
         result = self.result()
-        self.assertEqual(result["working_on_concepts"], [])
+        self.assertEqual([item["concept_key"] for item in result["working_on_concepts"]], ["values_alignment"])
+        self.assertEqual(result["review"]["reviewed_count"], 1)
         self.assertEqual([item["concept_key"] for item in result["available_concepts"]], ["emotional_awareness"])
 
     def test_working_on_rejects_inactive_unscored_historical_or_unknown_concepts_and_non_boolean_state(self):

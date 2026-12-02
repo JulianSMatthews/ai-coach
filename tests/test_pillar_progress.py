@@ -170,6 +170,13 @@ class PillarProgressTests(unittest.TestCase):
         self.assertEqual(first['action'], 'Choose one small way to help someone today.')
         self.assertNotIn('insight', first)
         self.assertNotIn('reflection', first)
+        cached = self.cache[(1, progress._cache_key('purpose', 'contribution_connection'))]
+        self.assertEqual(cached['concept_snapshot']['concept']['concept_key'], 'contribution_connection')
+        self.assertEqual(cached['concept_snapshot']['concept']['label'], first['concept_label'])
+        self.assertEqual(cached['concept_snapshot']['week']['start'], first['week_start'])
+        self.assertEqual(cached['concept_snapshot']['week']['through'], first['through'])
+        self.assertIn('days', cached['concept_snapshot']['concept'])
+        self.assertNotIn('concept_snapshot', first)
         self.assertIn('exactly one non-empty string field: action', prompt)
         self.assertIn('Do not generate an insight, analysis, explanation, reflection question', prompt)
         self.assertTrue(progress.get_concept_coaching(1, 'purpose', 'contribution_connection')['cached'])
