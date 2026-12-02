@@ -230,7 +230,8 @@ from .daily_habits import (
 )
 from .coach_insight import get_or_generate_cached_coach_insight, set_concept_working_on, get_insight_selection_report
 from .insight_conversation import (
-    generate_insight_conversation, generate_insight_speech, get_insight_voice_config, InsightConversationUnavailable,
+    generate_insight_conversation, generate_insight_speech, get_insight_voice_config,
+    get_insight_conversation_steps, InsightConversationUnavailable,
 )
 from .pillar_progress import get_pillar_progress, get_concept_coaching, CoachingUnavailableError
 from .education_plan import (
@@ -8449,6 +8450,17 @@ def _require_insight_conversation_member(request: Request, user_id: int) -> None
 def api_user_coach_insight_voice_config(user_id: int, request: Request):
     _require_insight_conversation_member(request, user_id)
     return JSONResponse(get_insight_voice_config(), headers={"Cache-Control": "private, no-store"})
+
+
+@api_v1.get("/users/{user_id}/coach-insight/conversation-steps")
+def api_user_coach_insight_conversation_steps(user_id: int, request: Request):
+    _require_insight_conversation_member(request, user_id)
+    headers = {"Cache-Control": "private, no-store"}
+    try:
+        result = get_insight_conversation_steps(user_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Your saved small steps are unavailable right now. Please try again.", headers=headers) from exc
+    return JSONResponse(result, headers=headers)
 
 
 @api_v1.post("/users/{user_id}/coach-insight/conversation")

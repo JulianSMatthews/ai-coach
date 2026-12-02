@@ -2,6 +2,7 @@
 import ast
 import json
 import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +34,125 @@ def preference(step=None):
                 "source_week_start": step["week_start"], "source_through": step["through"],
                 "saved_guidance": step,
             }}
+
+
+class InsightConversationStepsTests(unittest.TestCase):
+    def setUp(self):
+        self.preferences = self.enterContext(patch.object(conversation, "_read_working_on_preferences", return_value=[]))
+        self.candidates = []
+        self.progress = {"week": {"start": "2026-11-16", "through": "2026-11-18"}}
+        self.review = self.enterContext(patch.object(conversation, "_review_concepts", return_value=(self.candidates, self.progress)))
+        self.cached = {}
+        self.cache = self.enterContext(patch.object(conversation, "_cached_guidance", side_effect=lambda user, pillar, concept: self.cached.get((user, pillar, concept), (None, {}))))
+        self.context = self.enterContext(patch.object(conversation, "_generation_concept_snapshot", side_effect=lambda user, pillar, concept, step, wrapper: wrapper.get("concept_snapshot")))
+        self.llm = self.enterContext(patch.object(conversation, "run_llm_prompt", side_effect=AssertionError("Discovery must not generate advice")))
+        self.provider = self.enterContext(patch.object(conversation, "OpenAI", side_effect=AssertionError("Discovery must not generate speech")))
+        self.write = self.enterContext(patch("app.coach_insight._set_json_pref", side_effect=AssertionError("Discovery must be read-only")))
+        self.bookmark = self.enterContext(patch("app.coach_insight._write_working_on_preference", side_effect=AssertionError("Discovery must be read-only")))
+        self.coaching_write = self.enterContext(patch("app.pillar_progress._write_cache", side_effect=AssertionError("Discovery must be read-only")))
+
+    def add_cached(self, concept="values_alignment", *, user=42, score=20, through="2026-11-18"):
+        raw = {"concept_key": concept, "label": concept.replace("_", " ").title(), "score": score,
+               "scored_days_count": 1, "answered_days_count": 1, "elapsed_days": 3,
+               "days": [{"date": "2026-11-18", "value_label": "A little", "score": score}],
+               "target_label": "A small daily action"}
+        candidate = conversation._concept_candidate({"pillar_key": "purpose", "label": "Purpose"}, raw, anchor=date(2026, 11, 18))
+        self.candidates.append(candidate)
+        step = {**guidance(concept), "concept_label": raw["label"], "through": through}
+        context = {"pillar_key": "purpose", "pillar_label": "Purpose", "concept": dict(raw),
+                   "week": {"start": "2026-11-16", "through": through}}
+        wrapper = {"concept_snapshot": context}
+        self.cached[(user, "purpose", concept)] = (step, wrapper)
+        return candidate, step, wrapper
+
+    def test_discovers_server_cached_manual_steps_after_a_browser_session_is_lost_without_generation(self):
+        _, step, _ = self.add_cached()
+        result = conversation.get_insight_conversation_steps(42)
+        self.assertEqual(result, {"steps": [{**reference(), "label": "Values Alignment"}]})
+        self.review.assert_called_once_with(42)
+        self.cache.assert_called_once_with(42, "purpose", "values_alignment")
+        self.assertNotIn(step["action"], json.dumps(result))
+        self.assertNotIn("score", json.dumps(result))
+        self.llm.assert_not_called()
+        self.provider.assert_not_called()
+        self.write.assert_not_called()
+        self.bookmark.assert_not_called()
+        self.coaching_write.assert_not_called()
+
+    def test_archived_saved_steps_precede_current_caches_and_are_not_replaced_by_later_advice(self):
+        old = preference(guidance("archived_step", "An exact older saved step."))
+        old["snapshot"]["label"] = "Original saved concept"
+        self.preferences.return_value = [old]
+        self.add_cached("archived_step", score=0)
+        self.add_cached("higher_step", score=100)
+        self.add_cached("lowest_step", score=3)
+        result = conversation.get_insight_conversation_steps(42)["steps"]
+        self.assertEqual([step["concept_key"] for step in result], ["archived_step", "lowest_step", "higher_step"])
+        self.assertEqual(result[0], {**reference("archived_step"), "label": "Original saved concept"})
+        self.assertNotIn((42, "purpose", "archived_step"), [call.args for call in self.cache.call_args_list])
+        self.llm.assert_not_called()
+
+    def test_saved_step_remains_discoverable_after_its_pillar_is_inactive_and_week_changes(self):
+        saved = preference(guidance("retired_step"))
+        self.preferences.return_value = [saved]
+        self.progress["week"] = {"start": "2026-11-23", "through": "2026-11-25"}
+        self.assertEqual(conversation.get_insight_conversation_steps(42), {
+            "steps": [{**reference("retired_step"), "label": "Values"}],
+        })
+        self.cache.assert_not_called()
+        self.context.assert_not_called()
+        self.llm.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_changed_answers_targets_period_or_unverified_cache_are_excluded_without_ai(self):
+        candidate, _, wrapper = self.add_cached("changed_answers")
+        changed = dict(wrapper["concept_snapshot"]["concept"])
+        changed["days"] = [{"date": "2026-11-18", "value_label": "Earlier answer", "score": 20}]
+        candidate["evidence_signature"] = conversation._concept_candidate({"pillar_key": "purpose"}, changed, anchor=date(2026, 11, 18))["evidence_signature"]
+        candidate, _, wrapper = self.add_cached("changed_target")
+        changed = {**wrapper["concept_snapshot"]["concept"], "target_label": "A different target"}
+        candidate["evidence_signature"] = conversation._concept_candidate({"pillar_key": "purpose"}, changed, anchor=date(2026, 11, 18))["evidence_signature"]
+        self.add_cached("previous_day", through="2026-11-17")
+        _, _, wrapper = self.add_cached("unverified")
+        wrapper["concept_snapshot"] = None
+        _, step, _ = self.add_cached("malformed_reference")
+        step["generated_at"] = "not a timestamp"
+        self.add_cached("valid_step")
+        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(42)["steps"]], ["valid_step"])
+        self.llm.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_discovery_is_member_scoped_and_never_returns_other_members_cached_or_saved_steps(self):
+        own = preference(guidance("own_saved_step"))
+        other = preference(guidance("other_saved_step"))
+        self.preferences.side_effect = lambda user: [own] if user == 42 else [other]
+        self.add_cached("only_member_42", user=42)
+        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(42)["steps"]], ["own_saved_step", "only_member_42"])
+        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(43)["steps"]], ["other_saved_step"])
+        self.assertEqual([call.args for call in self.preferences.call_args_list], [(42,), (43,)])
+        self.assertEqual([call.args[0] for call in self.cache.call_args_list], [42, 43])
+
+    def test_results_are_unique_bounded_references_and_discovery_does_not_upgrade_legacy_flags(self):
+        saved = preference(guidance("saved_step"))
+        self.preferences.return_value = [saved, saved, {"pillar_key": "purpose", "concept_key": "legacy", "working_on": True}]
+        for index in range(15):
+            self.add_cached(f"concept_{index}", score=index)
+        result = conversation.get_insight_conversation_steps(42)["steps"]
+        self.assertEqual(len(result), 12)
+        self.assertEqual(result[0]["concept_key"], "saved_step")
+        self.assertEqual([step["concept_key"] for step in result[1:]], [f"concept_{index}" for index in range(11)])
+        self.assertTrue(all(set(step) == {"pillar_key", "concept_key", "guidance_generated_at", "label"} for step in result))
+        self.assertEqual(len({(step["pillar_key"], step["concept_key"]) for step in result}), 12)
+        self.bookmark.assert_not_called()
+        self.write.assert_not_called()
+
+    def test_genuinely_empty_context_stays_empty_without_creating_advice_or_preference_rows(self):
+        self.assertEqual(conversation.get_insight_conversation_steps(42), {"steps": []})
+        self.llm.assert_not_called()
+        self.provider.assert_not_called()
+        self.write.assert_not_called()
+        self.bookmark.assert_not_called()
+        self.coaching_write.assert_not_called()
 
 
 class InsightConversationTests(unittest.TestCase):
@@ -204,13 +324,15 @@ class InsightConversationRouteTests(unittest.TestCase):
         self.config = Mock(return_value={"voices": [], "speech_available": True})
         self.summary = Mock(return_value={"text": "A warm summary."})
         self.speech = Mock(return_value=b"MP3")
+        self.steps = Mock(return_value={"steps": [{**reference(), "label": "Values"}]})
         namespace = {"api_v1": api, "Request": Request, "Response": Response, "Body": Body, "Any": Any,
                      "JSONResponse": JSONResponse, "HTTPException": HTTPException,
                      "_get_session_user": self.member, "_is_admin_app_preview_session": self.preview,
                      "get_insight_voice_config": self.config, "generate_insight_conversation": self.summary,
+                     "get_insight_conversation_steps": self.steps,
                      "generate_insight_speech": self.speech, "InsightConversationUnavailable": conversation.InsightConversationUnavailable}
         names = {"_require_insight_conversation_member", "api_user_coach_insight_voice_config",
-                 "api_user_coach_insight_conversation", "api_user_coach_insight_speech"}
+                 "api_user_coach_insight_conversation", "api_user_coach_insight_speech", "api_user_coach_insight_conversation_steps"}
         tree = ast.parse((Path(__file__).parents[1] / "app/api.py").read_text())
         route = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[])
         exec(compile(route, "app/api.py", "exec"), namespace)
@@ -220,7 +342,8 @@ class InsightConversationRouteTests(unittest.TestCase):
         base = f"/users/{user_id}/coach-insight"
         return [self.client.get(base + "/voice-config", headers=headers),
                 self.client.post(base + "/conversation", json={"steps": [reference()]}, headers=headers),
-                self.client.post(base + "/speech", json={"text": "Hello", "voice": "marin"}, headers=headers)]
+                self.client.post(base + "/speech", json={"text": "Hello", "voice": "marin"}, headers=headers),
+                self.client.get(base + "/conversation-steps", headers=headers)]
 
     def test_routes_require_same_member_session_even_with_admin_headers(self):
         for member, target in ((None, 42), (SimpleNamespace(id=42), 43)):
@@ -232,6 +355,7 @@ class InsightConversationRouteTests(unittest.TestCase):
         self.config.assert_not_called()
         self.summary.assert_not_called()
         self.speech.assert_not_called()
+        self.steps.assert_not_called()
 
     def test_readonly_preview_cannot_generate_or_access_voice_configuration(self):
         self.preview.return_value = True
@@ -241,16 +365,19 @@ class InsightConversationRouteTests(unittest.TestCase):
         self.config.assert_not_called()
         self.summary.assert_not_called()
         self.speech.assert_not_called()
+        self.steps.assert_not_called()
 
     def test_same_member_routes_forward_only_bounded_contract_and_return_private_audio(self):
-        config, summary, speech = self.request_all()
-        self.assertEqual([response.status_code for response in (config, summary, speech)], [200, 200, 200])
+        config, summary, speech, steps = self.request_all()
+        self.assertEqual([response.status_code for response in (config, summary, speech, steps)], [200, 200, 200, 200])
         self.assertEqual(summary.json(), {"text": "A warm summary."})
         self.summary.assert_called_once_with(42, [reference()], None, None)
         self.speech.assert_called_once_with(42, "Hello", "marin")
         self.assertEqual(speech.headers["content-type"], "audio/mpeg")
         self.assertEqual(speech.content, b"MP3")
-        for response in (config, summary, speech):
+        self.assertEqual(steps.json(), {"steps": [{**reference(), "label": "Values"}]})
+        self.steps.assert_called_once_with(42)
+        for response in (config, summary, speech, steps):
             self.assertIn("no-store", response.headers["cache-control"])
 
     def test_client_authored_steps_and_extra_speech_fields_are_rejected(self):
@@ -276,10 +403,19 @@ class InsightConversationRouteTests(unittest.TestCase):
         self.assertIn("no-store", response.headers["cache-control"])
         self.summary.side_effect = conversation.InsightConversationUnavailable("PRIVATE PROVIDER SECRET")
         self.speech.side_effect = conversation.InsightConversationUnavailable("PRIVATE PROVIDER SECRET")
-        for response in self.request_all()[1:]:
+        for response in self.request_all()[1:3]:
             self.assertEqual(response.status_code, 503)
             self.assertNotIn("PRIVATE", response.text)
             self.assertIn("no-store", response.headers["cache-control"])
+
+    def test_discovery_failure_is_private_and_contains_no_database_or_member_details(self):
+        self.steps.side_effect = RuntimeError("PRIVATE DATABASE CREDENTIAL")
+        response = self.client.get("/users/42/coach-insight/conversation-steps")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("PRIVATE", response.text)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.summary.assert_not_called()
+        self.speech.assert_not_called()
 
 
 if __name__ == "__main__":

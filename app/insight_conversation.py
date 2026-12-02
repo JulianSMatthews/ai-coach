@@ -5,13 +5,14 @@ import json
 import logging
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from openai import OpenAI
 
 from .coach_insight import (
-    _cached_guidance, _generation_concept_snapshot, _read_working_on_preferences, _saved_snapshot,
+    _cached_guidance, _concept_candidate, _concept_rank, _generation_concept_snapshot,
+    _read_working_on_preferences, _review_concepts, _saved_snapshot,
 )
 from .prompts import run_llm_prompt
 from .usage import log_usage_event
@@ -53,6 +54,64 @@ def _valid_reference(value: Any) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _step_reference(guidance: Any, label: Any = None) -> dict[str, str] | None:
+    if not isinstance(guidance, dict):
+        return None
+    pillar, concept = guidance.get("pillar_key"), guidance.get("concept_key")
+    if (not isinstance(pillar, str) or pillar not in _PILLARS or not isinstance(concept, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", concept)
+            or not _valid_reference(guidance.get("generated_at"))):
+        return None
+    title = label if isinstance(label, str) and label.strip() else guidance.get("concept_label")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return {"pillar_key": pillar, "concept_key": concept,
+            "guidance_generated_at": guidance["generated_at"], "label": title.strip()[:200]}
+
+
+def get_insight_conversation_steps(user_id: int) -> dict[str, list[dict[str, str]]]:
+    """Recover existing member steps across browser sessions without generating any."""
+    snapshots = [snapshot for preference in _read_working_on_preferences(int(user_id))
+                 if (snapshot := _saved_snapshot(preference)) is not None]
+    snapshots.sort(key=lambda snapshot: (snapshot["saved_at"], snapshot["pillar_key"], snapshot["concept_key"]), reverse=True)
+    result: list[dict[str, str]] = []
+    identities: set[tuple[str, str]] = set()
+
+    def append(reference: dict[str, str] | None) -> None:
+        if reference is None:
+            return
+        identity = (reference["pillar_key"], reference["concept_key"])
+        if identity not in identities:
+            identities.add(identity)
+            result.append(reference)
+
+    for snapshot in snapshots:
+        append(_step_reference(snapshot.get("saved_guidance"), snapshot.get("label")))
+        if len(result) == 12:
+            return {"steps": result}
+
+    candidates, progress = _review_concepts(int(user_id))
+    week = progress.get("week") or {}
+    for candidate in sorted(candidates, key=_concept_rank):
+        pillar, concept = candidate["pillar_key"], candidate["concept_key"]
+        if (pillar, concept) in identities:
+            continue
+        guidance, cached = _cached_guidance(int(user_id), pillar, concept)
+        reference = _step_reference(guidance)
+        if reference is None or guidance["week_start"] != week.get("start") or guidance["through"] != week.get("through"):
+            continue
+        context = _generation_concept_snapshot(int(user_id), pillar, concept, guidance, cached)
+        if context is None:
+            continue
+        generated = _concept_candidate({"pillar_key": pillar, "label": context.get("pillar_label")},
+                                       context["concept"], anchor=date.fromisoformat(guidance["through"]))
+        if generated["evidence_signature"] == candidate["evidence_signature"]:
+            append(reference)
+        if len(result) == 12:
+            break
+    return {"steps": result}
 
 
 def _resolve_steps(user_id: int, references: Any) -> list[dict[str, str]]:

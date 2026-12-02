@@ -9,11 +9,15 @@ const STEP = { pillarKey: 'purpose', conceptKey: 'values_alignment', guidanceGen
 const SUMMARY = 'You have a few small steps to choose from. Start with one that fits your day, and give yourself room to practise.';
 const CONFIG = { voices: [{ id: 'marin', label: 'Marin' }, { id: 'sage', label: 'Sage' }], default_voice: 'marin', conversation_available: true, speech_available: true };
 
-function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(), strictGesture = false, primeAudio = false } = {}) {
-  const instances = new Map(), modules = new Map(), hosts = new Map(), calls = [], audio = [], created = [], revoked = [], renders = [], events = new Map();
+function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = false, storage = new Map(), strictGesture = false, primeAudio = false } = {}) {
+  const instances = new Map(), modules = new Map(), hosts = new Map(), calls = [], audio = [], created = [], revoked = [], renders = [], events = new Map(), portalContainers = [];
   let active, effects = [], dirty = true, tree, unmounted = false, updatesAfterUnmount = 0, closed = 0;
   let currentProps = { userId: '42', steps: [{ ...STEP }], onClose() { closed++; }, ...props };
   let gesture = false;
+  const timers = new Map();
+  let clock = 0, nextTimer = 1;
+  const schedule = (fn, delay = 0) => { const id = nextTimer++; timers.set(id, { fn, due: clock + delay }); return id; };
+  const cancel = id => timers.delete(id);
   const audioSession = { type: 'auto' };
   const previousFocus = { focused: 0, focus() { this.focused++; } };
   const document = {
@@ -21,6 +25,18 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
     addEventListener(name, fn) { if (!events.has(name)) events.set(name, new Set()); events.get(name).add(fn); },
     removeEventListener(name, fn) { events.get(name)?.delete(fn); },
   };
+  const contains = (root, target) => {
+    for (let node = target; node; node = node.parentElement) if (node === root) return true;
+    return false;
+  };
+  document.body.parentElement = null;
+  document.body.contains = target => contains(document.body, target);
+  // These are the actual containment rules surrounding Insights in the app.
+  const appShell = { parentElement: document.body, style: { contain: 'layout paint', transform: 'translateZ(0)' } };
+  const appScroller = { parentElement: appShell, style: { contain: 'layout paint', transform: 'translateZ(0)' } };
+  appShell.contains = target => contains(appShell, target);
+  appScroller.contains = target => contains(appScroller, target);
+  const PORTAL = Symbol('portal');
   const localStorage = {
     getItem: key => storage.has(String(key)) ? storage.get(String(key)) : null,
     setItem: (key, value) => storage.set(String(key), String(value)),
@@ -44,6 +60,7 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
       else this.playCalls++;
       if (blockedAudio || (strictGesture && !gesture && !this.unlocked)) throw new Error('AUTOPLAY PRIVATE DETAIL');
       if (gesture) this.unlocked = true;
+      if (pendingAudio && !this.src.startsWith('data:audio/wav')) return new Promise(() => {});
       this.paused = false; this.ended = false; this.emit('play'); this.emit('playing');
     }
     pause() { this.pauseCalls++; this.paused = true; this.emit('pause'); }
@@ -85,7 +102,7 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
   const request = async (url, options = {}) => {
     calls.push({ url, options });
     const response = fetcher ? await fetcher(url, options) :
-      url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY } : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } });
+      url.includes('voice-config') ? CONFIG : url.includes('conversation-steps') ? { steps: [] } : url.endsWith('/conversation') ? { text: SUMMARY } : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } });
     return response instanceof Response ? response : Response.json(response);
   };
   function load(filename) {
@@ -97,10 +114,11 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
       exports, AbortController, URL: BlobURL, URLSearchParams, Date, Error, Blob, Audio: FakeAudio,
       navigator: { audioSession },
       fetch: request, document, localStorage, sessionStorage: localStorage, HTMLElement: Object,
-      window: { localStorage, sessionStorage: localStorage, matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
-      setTimeout, clearTimeout, requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame() {},
+      window: { localStorage, sessionStorage: localStorage, matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {}, setTimeout: schedule, clearTimeout: cancel },
+      setTimeout: schedule, clearTimeout: cancel, requestAnimationFrame: fn => { fn(); return 1; }, cancelAnimationFrame() {},
       require(name) {
         if (name === 'react') return react;
+        if (name === 'react-dom') return { createPortal: (children, container) => ({ type: PORTAL, children, container }) };
         if (name.includes('useInsightDictation')) return { useInsightDictation: dictationHook };
         if (name.endsWith('.module.css')) return { default: new Proxy({}, { get: (_target, key) => String(key) }) };
         if (name.startsWith('@/')) {
@@ -121,23 +139,28 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
   const text = node => node == null || typeof node === 'boolean' ? '' : Array.isArray(node) ? node.map(text).join(' ') : typeof node === 'object' ? text(node.props?.children) : String(node);
   const all = (node, check) => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(child => all(child, check)) : [...(check(node) ? [node] : []), ...all(node.props?.children, check)];
   const cleanup = instance => { instance.alive = false; instance.slots.forEach(slot => slot?.cleanup?.()); };
-  function expand(node, id, seen) {
+  function expand(node, id, seen, parent = appScroller) {
     if (!node || typeof node !== 'object') return node;
-    if (Array.isArray(node)) return node.map((child, i) => expand(child, `${id}/${child?.key ?? i}`, seen));
+    if (Array.isArray(node)) return node.map((child, i) => expand(child, `${id}/${child?.key ?? i}`, seen, parent));
+    if (node.type === PORTAL) {
+      portalContainers.push(node.container);
+      return expand(node.children, `${id}/portal`, seen, node.container);
+    }
     if (typeof node.type === 'function') {
       const key = `${id}:${node.type.name}`;
       const instance = instances.get(key) || { slots: [], alive: true };
       instances.set(key, instance); seen.add(key); instance.cursor = 0;
       const previous = active; active = instance;
       const result = node.type(node.props); active = previous;
-      return expand(result, `${key}/render`, seen);
+      return expand(result, `${key}/render`, seen, parent);
     }
-    const element = { ...node, props: { ...node.props, children: expand(node.props.children, `${id}/children`, seen) } };
     const host = hosts.get(id) || {
-      focus() { document.activeElement = this; }, contains(target) { return [...hosts.values()].includes(target); },
-      querySelectorAll() { return [...hosts.values()].filter(item => item.element?.props && !item.element.props.disabled && ['button', 'textarea', 'input', 'select'].includes(item.element.type)); },
+      focus() { document.activeElement = this; }, contains(target) { return contains(this, target); },
+      querySelectorAll() { return [...hosts.values()].filter(item => this.contains(item) && item.element?.props && !item.element.props.disabled && ['button', 'textarea', 'input', 'select'].includes(item.element.type)); },
       querySelector() { return this.querySelectorAll()[0] || null; }, scrollIntoView() {},
     };
+    host.parentElement = parent;
+    const element = { ...node, props: { ...node.props, children: expand(node.props.children, `${id}/children`, seen, host) } };
     hosts.set(id, host); host.element = element; element.host = host;
     if (element.props.ref) typeof element.props.ref === 'function' ? element.props.ref(host) : element.props.ref.current = host;
     return element;
@@ -158,10 +181,13 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
   function field(label) { const found = all(tree, node => node.props?.['aria-label'] === label)[0]; assert.ok(found, `Missing field ${label}`); return found; }
   return {
     calls, audio, created, revoked, renders, dictation, document, previousFocus, audioSession, flush,
+    appShell, appScroller, portalContainers,
     text: () => text(tree).replace(/\s+/g, ' ').trim(),
     buttons: () => all(tree, node => node.type === 'button').map(node => ({ label: node.props['aria-label'] || text(node).trim(), disabled: Boolean(node.props.disabled) })),
     roles: () => all(tree, node => node.props?.role).map(node => ({ role: node.props.role, label: node.props['aria-label'] })),
     field: label => field(label).props,
+    host: label => field(label).host,
+    roleHost: role => all(tree, node => node.props?.role === role)[0]?.host,
     closed: () => closed, updatesAfterUnmount: () => updatesAfterUnmount,
     async click(label) {
       const button = all(tree, node => node.type === 'button' && (node.props['aria-label'] || text(node).trim()) === label)[0];
@@ -184,14 +210,71 @@ function harness({ fetcher, props = {}, blockedAudio = false, storage = new Map(
       for (const instance of instances.values()) for (const slot of instance.slots) if (slot?.setup) slot.cleanup = slot.setup();
       await flush();
     },
+    async advanceTime(milliseconds) {
+      const until = clock + milliseconds;
+      for (;;) {
+        const next = [...timers.entries()].filter(([, timer]) => timer.due <= until).sort((a, b) => a[1].due - b[1].due)[0];
+        if (!next) break;
+        clock = next[1].due; timers.delete(next[0]); next[1].fn(); await flush();
+      }
+      clock = until; await flush();
+    },
     async dictate(text) { dictation.active = false; dictation.status = 'idle'; dictation.callback(text); dirty = true; await flush(); },
     setBlockedAudio(value) { blockedAudio = value; },
+    setPendingAudio(value) { pendingAudio = value; },
+    pendingTimers: () => timers.size,
     unmount() { if (!unmounted) { unmounted = true; for (const instance of instances.values()) cleanup(instance); } },
   };
 }
 
 const conversations = h => h.calls.filter(call => call.url.endsWith('/conversation'));
 const speeches = h => h.calls.filter(call => call.url.endsWith('/speech'));
+
+test('the voice dialog escapes the real app paint-containment ancestors through a body portal', async t => {
+  const css = fs.readFileSync('src/app/globals.css', 'utf8');
+  for (const name of ['hs-home-panel-shell', 'hs-home-panel-scroll']) {
+    const rule = css.match(new RegExp(`\\.${name}\\s*\\{([^}]+)\\}`))?.[1] || '';
+    assert.match(rule, /contain:\s*layout paint/);
+    assert.match(rule, /transform:\s*translateZ\(0\)/);
+  }
+  const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY } : new Response('PRIVATE FAILURE', { status: 503 }) });
+  t.after(() => h.unmount()); await h.flush();
+  const dialog = h.host('Insight conversation');
+  assert.ok(h.portalContainers.length > 0);
+  assert.ok(h.portalContainers.every(container => container === h.document.body));
+  assert.equal(dialog.parentElement.parentElement, h.document.body, 'The backdrop is attached directly to the viewport body');
+  assert.ok(h.document.body.contains(dialog));
+  assert.equal(h.appShell.contains(dialog), false, 'The app shell cannot clip controls or errors');
+  assert.equal(h.appScroller.contains(dialog), false, 'The app scroller cannot clip controls or errors');
+  assert.ok(dialog.contains(h.host('Play guidance')));
+  const error = h.roleHost('alert');
+  assert.ok(error && dialog.contains(error));
+  assert.equal(h.appScroller.contains(error), false, 'The provider error is outside the clipping panel too');
+});
+
+test('server rendering the voice card does not require a DOM or emit an inline modal', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const modules = new Map();
+  function load(filename) {
+    filename = path.resolve(filename);
+    if (modules.has(filename)) return modules.get(filename);
+    const exports = {}; modules.set(filename, exports);
+    const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+    vm.runInNewContext(compiled, {
+      exports,
+      require(name) {
+        if (name.includes('useInsightDictation')) return { useInsightDictation: () => ({ stop() {}, status: 'idle', transcript: '', error: null, active: false }) };
+        if (name.endsWith('.module.css')) return { default: {} };
+        if (name.startsWith('@/')) return load(path.join('src', `${name.slice(2)}.ts`));
+        return require(name);
+      },
+    });
+    return exports;
+  }
+  const Card = load('src/components/InsightConversationCard.tsx').default;
+  assert.equal(renderToStaticMarkup(React.createElement(Card, { userId: '42', steps: [STEP], onClose() {} })), '');
+});
 
 test('opening the voice card combines existing step references, speaks once and never opens the microphone', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush();
@@ -417,13 +500,26 @@ test('failed follow-up restores the draft for retry and never reads private erro
   assert.equal(speeches(h).length, 2);
 });
 
-test('no generated small steps means no conversation or speech generation', async t => {
-  const h = harness({ props: { steps: [] }, fetcher: async () => assert.fail('Empty steps must not trigger provider calls') });
+test('no existing small steps speaks a starting instruction without generating any concepts or advice', async t => {
+  const h = harness({ props: { steps: [] }, strictGesture: true, primeAudio: true });
   t.after(() => h.unmount()); await h.flush();
-  assert.equal(h.calls.length, 0);
-  assert.equal(h.audio.length, 0);
-  assert.match(h.text(), /small step/i);
+  assert.deepEqual(h.calls.map(call => call.url), ['/api/coach-insight/voice-config?userId=42', '/api/coach-insight/conversation-steps?userId=42', '/api/coach-insight/speech']);
+  assert.equal(conversations(h).length, 0);
+  assert.equal(speeches(h).length, 1);
+  assert.match(JSON.parse(speeches(h)[0].options.body).text, /open a concept in Insights and select Get small step/);
+  assert.equal(h.audio.length, 1);
+  assert.equal(h.audio[0].playCalls, 1, 'The opening tap authorises spoken instructions even with no cached steps');
+  assert.match(h.text(), /Open a concept and get its small step first/);
+  assert.ok(h.buttons().some(button => button.label === 'Back to Insights' && !button.disabled));
+  assert.ok(h.buttons().some(button => button.label === 'Preview voice' && !button.disabled));
+  assert.ok(h.buttons().some(button => button.label === 'Pause guidance' && !button.disabled));
+  assert.equal(h.buttons().some(button => button.label === 'Speak your message'), false);
+  assert.throws(() => h.field('Your message'), /Missing field/);
+  assert.equal(h.calls.some(call => call.url.includes('/pillar-progress/coaching')), false);
+  assert.equal(h.field('Voice').disabled, false);
   assert.equal(h.dictation.starts, 0);
+  await h.click('Back to Insights');
+  assert.equal(h.closed(), 1);
 });
 
 test('voice preferences remain member-specific and never store conversation text', async t => {
@@ -473,4 +569,166 @@ test('invalid or oversized replies are never rendered or sent for speech', async
     assert.match(h.text(), /could not be prepared/i);
     assert.doesNotMatch(h.text(), /x{30}/);
   }
+});
+
+test('existing server-cached steps restore a conversation after browser session state is lost', async t => {
+  const recovered = [STEP, { ...STEP, pillarKey: 'reflection', conceptKey: 'emotional_awareness', label: 'Emotional awareness' }];
+  const h = harness({ props: { steps: [] }, fetcher: async url => url.includes('voice-config') ? CONFIG : url.includes('conversation-steps') ? { steps: recovered }
+    : url.endsWith('/conversation') ? { text: SUMMARY } : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.calls.filter(call => call.url.includes('conversation-steps')).length, 1);
+  assert.equal(conversations(h).length, 1);
+  assert.deepEqual(JSON.parse(conversations(h)[0].options.body).steps, recovered.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
+  assert.equal(speeches(h).length, 1);
+  assert.match(h.text(), /Insights · 2 small steps/);
+  await h.change('Your message', 'Which fits my morning?'); await h.submit();
+  assert.deepEqual(JSON.parse(conversations(h)[1].options.body).steps, JSON.parse(conversations(h)[0].options.body).steps);
+  assert.equal(h.calls.filter(call => call.url.includes('/pillar-progress/coaching')).length, 0, 'Only existing steps are recovered; untouched concepts are never generated');
+});
+
+test('an empty conversation can preview the selected voice without generating advice or opening the microphone', async t => {
+  const h = harness({ props: { steps: [] } }); t.after(() => h.unmount()); await h.flush();
+  assert.equal(speeches(h).length, 1);
+  await h.change('Voice', 'sage'); await h.click('Preview voice');
+  assert.equal(speeches(h).length, 2);
+  const preview = JSON.parse(speeches(h)[1].options.body);
+  assert.equal(preview.voice, 'sage');
+  assert.match(preview.text, /^Hello\./);
+  assert.equal(conversations(h).length, 0);
+  assert.equal(h.dictation.starts, 0);
+  assert.equal(h.audio[0].playCalls, 2);
+  await h.click('Stop voice preview');
+  assert.ok(h.audio[0].paused);
+  assert.ok(h.buttons().some(button => button.label === 'Preview voice' && !button.disabled));
+  assert.equal(speeches(h).length, 2);
+});
+
+test('failed spoken starting instructions show an error and allow Play to retry without any model generation', async t => {
+  let attempts = 0;
+  const h = harness({ props: { steps: [] }, fetcher: async url => url.includes('voice-config') ? CONFIG : url.includes('conversation-steps') ? { steps: [] }
+    : ++attempts === 1 ? new Response('PRIVATE AUDIO FAILURE', { status: 503 }) : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush();
+  assert.ok(h.roleHost('alert'));
+  assert.doesNotMatch(h.text(), /PRIVATE AUDIO FAILURE/);
+  assert.ok(h.buttons().some(button => button.label === 'Play guidance' && !button.disabled));
+  await h.click('Play guidance');
+  assert.equal(speeches(h).length, 2);
+  assert.equal(JSON.parse(speeches(h)[0].options.body).text, JSON.parse(speeches(h)[1].options.body).text);
+  assert.equal(conversations(h).length, 0);
+  assert.equal(h.calls.some(call => call.url.includes('/pillar-progress/coaching')), false);
+  assert.equal(h.dictation.starts, 0);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test('an empty card with unavailable speech explains the limitation instead of silently hiding voice controls', async t => {
+  const h = harness({ props: { steps: [] }, fetcher: async url => url.includes('voice-config') ? { ...CONFIG, speech_available: false } : { steps: [] } });
+  t.after(() => h.unmount()); await h.flush();
+  assert.match(h.text(), /Voice playback is unavailable right now/);
+  assert.ok(h.buttons().some(button => button.label === 'Back to Insights' && !button.disabled));
+  assert.equal(conversations(h).length, 0);
+  assert.equal(speeches(h).length, 0);
+});
+
+test('a stalled configuration request times out visibly and can be retried', async t => {
+  let attempts = 0;
+  const h = harness({ fetcher: async url => url.includes('voice-config') && ++attempts === 1 ? new Promise(() => {})
+    : url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY } : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush();
+  await h.advanceTime(44999);
+  assert.equal(h.roleHost('alert'), undefined);
+  await h.advanceTime(1);
+  assert.ok(h.roleHost('alert'));
+  assert.ok(h.calls[0].options.signal.aborted);
+  assert.ok(h.buttons().some(button => button.label === 'Try again' && !button.disabled));
+  assert.equal(conversations(h).length, 0);
+  await h.click('Try again');
+  assert.ok(h.text().includes(SUMMARY));
+  assert.equal(speeches(h).length, 1);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test('reading a stalled summary response body times out before any speech and ignores its late completion', async t => {
+  let finishBody;
+  const pending = new ReadableStream({ start(controller) { finishBody = () => { controller.enqueue(new TextEncoder().encode(JSON.stringify({ text: 'LATE PRIVATE SUMMARY' }))); controller.close(); }; } });
+  const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : new Response(pending, { headers: { 'Content-Type': 'application/json' } }) });
+  t.after(() => h.unmount()); await h.flush();
+  await h.advanceTime(45000);
+  assert.ok(h.roleHost('alert'));
+  assert.ok(conversations(h)[0].options.signal.aborted);
+  assert.equal(speeches(h).length, 0);
+  assert.ok(h.buttons().some(button => button.label === 'Try again' && !button.disabled));
+  finishBody(); await h.flush();
+  assert.doesNotMatch(h.text(), /LATE PRIVATE SUMMARY/);
+  assert.equal(speeches(h).length, 0);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test('a stalled source lookup ends with actionable feedback without generating any concept', async t => {
+  const h = harness({ props: { steps: [] }, fetcher: async url => url.includes('voice-config') ? CONFIG : new Promise(() => {}) });
+  t.after(() => h.unmount()); await h.flush(); await h.advanceTime(45000);
+  assert.ok(h.roleHost('alert'));
+  assert.ok(h.calls.find(call => call.url.includes('conversation-steps')).options.signal.aborted);
+  assert.equal(conversations(h).length, 0);
+  assert.equal(speeches(h).length, 0);
+  assert.ok(h.buttons().some(button => button.label === 'Try again' && !button.disabled));
+  assert.ok(h.buttons().some(button => button.label === 'Back to Insights' && !button.disabled));
+});
+
+test('a stalled speech body keeps the summary and restores Play after its request timeout', async t => {
+  let speechAttempts = 0;
+  const pending = new ReadableStream({ start() {} });
+  const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY }
+    : ++speechAttempts === 1 ? new Response(pending, { headers: { 'Content-Type': 'audio/mpeg' } })
+      : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush();
+  assert.ok(h.buttons().find(button => button.label === 'Play guidance').disabled);
+  await h.advanceTime(45000);
+  assert.ok(h.roleHost('alert'));
+  assert.ok(speeches(h)[0].options.signal.aborted);
+  assert.ok(h.text().includes(SUMMARY));
+  assert.equal(h.buttons().find(button => button.label === 'Play guidance').disabled, false);
+  await h.click('Play guidance');
+  assert.equal(speeches(h).length, 2);
+  assert.equal(conversations(h).length, 1);
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test('a media play promise that never settles becomes retryable after ten seconds', async t => {
+  const h = harness({ pendingAudio: true }); t.after(() => h.unmount()); await h.flush();
+  assert.match(h.text(), /Preparing your voice/);
+  await h.advanceTime(9999);
+  assert.equal(h.roleHost('alert'), undefined);
+  await h.advanceTime(1);
+  assert.match(h.text(), /Audio did not start/);
+  assert.equal(h.buttons().find(button => button.label === 'Play guidance').disabled, false);
+  assert.ok(h.audio[0].paused);
+  h.setPendingAudio(false); await h.click('Play guidance');
+  assert.match(h.text(), /Speaking to you/);
+  assert.equal(speeches(h).length, 1, 'The generated audio remains available for the explicit retry');
+  assert.equal(h.pendingTimers(), 0);
+});
+
+test('a timed-out follow-up restores its draft and releases the request without speech', async t => {
+  const h = harness({ fetcher: async (url, options) => url.includes('voice-config') ? CONFIG : url.endsWith('/speech')
+    ? new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } })
+    : JSON.parse(options.body).message ? new Promise(() => {}) : { text: SUMMARY } });
+  t.after(() => h.unmount()); await h.flush(); await h.change('Your message', 'Could I start tonight?'); await h.submit();
+  await h.advanceTime(45000);
+  assert.ok(h.roleHost('alert'));
+  assert.equal(h.field('Your message').value, 'Could I start tonight?');
+  assert.equal(h.field('Your message').disabled, false);
+  assert.ok(conversations(h)[1].options.signal.aborted);
+  assert.equal(speeches(h).length, 1);
+});
+
+test('returning after a hidden summary gives an explicit Play instruction without starting background speech', async t => {
+  let completeSummary;
+  const h = harness({ fetcher: async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation')
+    ? new Promise(resolve => { completeSummary = resolve; }) : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush(); await h.visibility(true); completeSummary({ text: SUMMARY }); await h.flush();
+  assert.equal(speeches(h).length, 0);
+  await h.visibility(false);
+  assert.match(h.text(), /guidance is ready\. Press Play/);
+  await h.click('Play guidance');
+  assert.equal(speeches(h).length, 1);
 });

@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useInsightDictation } from "@/lib/useInsightDictation";
 import { createInsightAudioChannel, type InsightAudioChannel } from "@/lib/insightAudio";
+import { insightVoiceRequest } from "@/lib/insightVoiceRequest";
 import styles from "./InsightConversationCard.module.css";
 
 export type InsightConversationStep = { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string; label: string };
@@ -11,6 +13,8 @@ type VoiceConfig = { voices: { id: string; label: string }[]; default_voice: str
 type Playback = "idle" | "preparing" | "playing" | "paused";
 type AudioResources = { audio?: HTMLAudioElement; url?: string; controller?: AbortController; text?: string; voice?: string };
 const VOICES = new Set(["marin", "cedar", "coral", "sage", "alloy"]);
+const VOICE_PREVIEW = "Hello. I’m here to help you talk through your small steps, at a pace that works for you.";
+const EMPTY_GUIDANCE = "To get started, open a concept in Insights and select Get small step. Then come back and we can talk it through together.";
 
 function savedVoice(userId: string): string | null {
   try { return window.localStorage.getItem(`hs_insight_voice:${userId}`); } catch { return null; }
@@ -18,6 +22,13 @@ function savedVoice(userId: string): string | null {
 
 function validReply(value: unknown): value is { text: string } {
   return Boolean(value && typeof value === "object" && "text" in value && typeof value.text === "string" && value.text.trim() && value.text.length <= 1200);
+}
+
+function validSources(value: unknown): value is { steps: InsightConversationStep[] } {
+  if (!value || typeof value !== "object" || !("steps" in value) || !Array.isArray(value.steps) || value.steps.length > 12) return false;
+  return value.steps.every((step) => step && typeof step === "object" &&
+    [step.pillarKey, step.conceptKey, step.guidanceGeneratedAt, step.label].every((item) => typeof item === "string" && item.trim())) &&
+    new Set(value.steps.map((step) => `${step.pillarKey}:${step.conceptKey}`)).size === value.steps.length;
 }
 
 function Icon({ name }: { name: "play" | "pause" | "replay" | "mic" | "stop" | "send" }) {
@@ -39,18 +50,20 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   audioChannel?: InsightAudioChannel | null;
 }) {
   // Freeze the selected saved/opened steps for this conversation.
-  const [context] = useState(() => steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
+  const [initialContext] = useState(() => steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
+  const [context, setContext] = useState(initialContext);
   const [config, setConfig] = useState<VoiceConfig | null>(null);
   const [voice, setVoice] = useState("marin");
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
-  const [loading, setLoading] = useState(context.length > 0);
+  const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [playback, setPlayback] = useState<Playback>("idle");
   const [error, setError] = useState<string | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [spokenText, setSpokenText] = useState("");
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -88,13 +101,21 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     stopDictationRef.current?.();
     setAudioError(null);
     setNotice(null);
+    setSpokenText(text);
     const existing = resources.current;
     if (existing.audio && existing.text === text && existing.voice === selectedVoice) {
       const run = speechRun.current;
       if (replay) existing.audio.currentTime = 0;
       channelRef.current?.preparePlayback();
-      try { await existing.audio.play(); }
-      catch { if (mounted.current && speechRun.current === run && !document.hidden) { setPlayback("idle"); setNotice("Tap Play to hear your guidance, or read it below."); } }
+      try { await insightVoiceRequest(() => existing.audio!.play(), existing.controller?.signal, 10000); }
+      catch (failure) {
+        if (mounted.current && speechRun.current === run && !document.hidden) {
+          existing.audio.pause();
+          setPlayback("idle");
+          if (failure instanceof Error && failure.name === "VoiceTimeoutError") setAudioError("Audio did not start. Press Play to try again or choose another voice.");
+          else setNotice("Tap Play to hear your guidance, or read it below.");
+        }
+      }
       return;
     }
     releaseAudio();
@@ -112,19 +133,21 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     resources.current = { controller, text, voice: selectedVoice };
     setPlayback("preparing");
     try {
-      const response = await fetch("/api/coach-insight/speech", {
-        method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal: controller.signal,
-        body: JSON.stringify({ userId, text, voice: selectedVoice }),
-      });
-      if (!response.ok || !response.headers.get("Content-Type")?.toLowerCase().startsWith("audio/")) throw new Error("Voice playback is unavailable right now. You can read your guidance below.");
-      const blob = await response.blob();
+      const blob = await insightVoiceRequest(async (signal) => {
+        const response = await fetch("/api/coach-insight/speech", {
+          method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
+          body: JSON.stringify({ userId, text, voice: selectedVoice }),
+        });
+        if (!response.ok || !response.headers.get("Content-Type")?.toLowerCase().startsWith("audio/")) throw new Error("Voice playback unavailable");
+        return response.blob();
+      }, controller.signal);
       if (!active()) return;
       if (!blob.size || blob.size > 5_000_000) throw new Error("Voice playback is unavailable right now. You can read your guidance below.");
       const url = URL.createObjectURL(blob);
       const audio = channel.audio;
       channel.preparePlayback();
       audio.src = url;
-      resources.current = { audio, url, text, voice: selectedVoice };
+      resources.current = { audio, url, text, voice: selectedVoice, controller };
       audio.onplaying = () => { if (active()) setPlayback("playing"); };
       audio.onended = () => { if (active()) setPlayback("idle"); };
       audio.onerror = () => {
@@ -133,11 +156,13 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         setPlayback("idle");
         setAudioError("Voice playback is unavailable right now. You can read your guidance below.");
       };
-      try { await audio.play(); }
-      catch {
+      try { await insightVoiceRequest(() => audio.play(), controller.signal, 10000); }
+      catch (failure) {
         if (active()) {
+          audio.pause();
           setPlayback("idle");
-          setNotice("Tap Play to hear your guidance, or read it below.");
+          if (failure instanceof Error && failure.name === "VoiceTimeoutError") setAudioError("Audio did not start. Press Play to try again or choose another voice.");
+          else setNotice("Tap Play to hear your guidance, or read it below.");
         }
       }
     } catch {
@@ -162,16 +187,22 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     setError(null);
     setMessages((previous) => [...previous.slice(-10), { role: "user", content: message }]);
     try {
-      const response = await fetch("/api/coach-insight/conversation", {
-        method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal: controller.signal,
-        body: JSON.stringify({ userId, steps: context, messages: history, message }),
-      });
-      const reply: unknown = await response.json().catch(() => null);
+      const { response, reply } = await insightVoiceRequest(async (signal) => {
+        const response = await fetch("/api/coach-insight/conversation", {
+          method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
+          body: JSON.stringify({ userId, steps: context, messages: history, message }),
+        });
+        const reply: unknown = await response.json().catch(() => null);
+        return { response, reply };
+      }, controller.signal);
       if (!response.ok || !validReply(reply)) throw new Error("Conversation unavailable");
       if (controller.signal.aborted || !mounted.current) return;
       const text = reply.text.trim();
       setMessages((previous) => [...previous, { role: "assistant", content: text }]);
-      if (config.speech_available && !document.hidden) void playText(text, voice);
+      if (config.speech_available) {
+        if (document.hidden) setNotice("Your guidance is ready. Press Play when you return.");
+        else void playText(text, voice);
+      }
     } catch {
       if (!controller.signal.aborted && mounted.current) {
         setDraft(message);
@@ -234,15 +265,17 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
   }, [closeConversation, releaseAudio, stopPlayback, userId]);
 
   useEffect(() => {
-    if (!context.length) return;
     const controller = new AbortController();
     conversationRequest.current = controller;
     setLoading(true);
     setError(null);
     const load = async () => {
       try {
-        const response = await fetch(`/api/coach-insight/voice-config?${new URLSearchParams({ userId })}`, { cache: "no-store", signal: controller.signal });
-        const payload: VoiceConfig | null = await response.json().catch(() => null);
+        const { response, payload } = await insightVoiceRequest(async (signal) => {
+          const response = await fetch(`/api/coach-insight/voice-config?${new URLSearchParams({ userId })}`, { cache: "no-store", signal });
+          const payload: VoiceConfig | null = await response.json().catch(() => null);
+          return { response, payload };
+        }, controller.signal);
         if (!response.ok || !payload || !Array.isArray(payload.voices)) throw new Error("Voice unavailable");
         const voices = payload.voices.filter((item) => item && VOICES.has(item.id) && typeof item.label === "string");
         if (!voices.length || typeof payload.conversation_available !== "boolean" || typeof payload.speech_available !== "boolean") throw new Error("Voice unavailable");
@@ -251,17 +284,42 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         const chosen = voices.some((item) => item.id === preferred) ? preferred! : voices.some((item) => item.id === payload.default_voice) ? payload.default_voice : voices[0].id;
         setConfig({ ...payload, voices });
         setVoice(chosen);
+        let requestSteps = initialContext;
+        if (!requestSteps.length) {
+          const sources = await insightVoiceRequest(async (signal) => {
+            const result = await fetch(`/api/coach-insight/conversation-steps?${new URLSearchParams({ userId })}`, { cache: "no-store", signal });
+            const sources: unknown = await result.json().catch(() => null);
+            if (!result.ok || !validSources(sources)) throw new Error("Small steps unavailable");
+            return sources;
+          }, controller.signal);
+          if (controller.signal.aborted) return;
+          requestSteps = sources.steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt }));
+          setContext(requestSteps);
+        }
+        if (!requestSteps.length) {
+          if (payload.speech_available) {
+            if (document.hidden) setNotice("Your guidance is ready. Press Play when you return.");
+            else void playText(EMPTY_GUIDANCE, chosen);
+          }
+          return;
+        }
         if (!payload.conversation_available) throw new Error("Conversation unavailable");
-        const result = await fetch("/api/coach-insight/conversation", {
-          method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal: controller.signal,
-          body: JSON.stringify({ userId, steps: context }),
-        });
-        const reply: unknown = await result.json().catch(() => null);
+        const { result, reply } = await insightVoiceRequest(async (signal) => {
+          const result = await fetch("/api/coach-insight/conversation", {
+            method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
+            body: JSON.stringify({ userId, steps: requestSteps }),
+          });
+          const reply: unknown = await result.json().catch(() => null);
+          return { result, reply };
+        }, controller.signal);
         if (!result.ok || !validReply(reply)) throw new Error("Conversation unavailable");
         if (controller.signal.aborted || !mounted.current) return;
         const text = reply.text.trim();
         setMessages([{ role: "assistant", content: text }]);
-        if (payload.speech_available && !document.hidden) void playText(text, chosen);
+        if (payload.speech_available) {
+          if (document.hidden) setNotice("Your guidance is ready. Press Play when you return.");
+          else void playText(text, chosen);
+        }
       } catch {
         if (!controller.signal.aborted && mounted.current) setError("Your voice guidance could not be prepared. Please try again.");
       } finally {
@@ -270,17 +328,18 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     };
     void load();
     return () => controller.abort();
-  }, [attempt, context, playText, userId]);
+  }, [attempt, initialContext, playText, userId]);
 
   useEffect(() => {
     const node = transcriptRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [messages, sending, dictation.transcript]);
 
-  const latest = [...messages].reverse().find((item) => item.role === "assistant")?.content || "";
+  const latest = [...messages].reverse().find((item) => item.role === "assistant")?.content || (!loading && !context.length ? EMPTY_GUIDANCE : "");
+  const previewing = playback === "playing" && spokenText === VOICE_PREVIEW;
   const busy = loading || sending;
   const orbState = dictation.status === "listening" ? "listening" : busy || playback === "preparing" || dictation.status === "connecting" ? "thinking" : playback === "playing" ? "speaking" : "idle";
-  const status = dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? "Bringing your small steps together…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : "Save a small step to begin";
+  const status = dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? !config ? "Connecting your voice…" : context.length ? "Bringing your small steps together…" : "Finding your small steps…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : "Open a small step to begin";
 
   const changeVoice = (value: string) => {
     if (!config?.voices.some((item) => item.id === value)) return;
@@ -290,7 +349,9 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
     try { window.localStorage.setItem(`hs_insight_voice:${userId}`, value); } catch { /* Voice choice remains available for this card. */ }
   };
 
-  return <div className={styles.backdrop}>
+  if (typeof document === "undefined") return null;
+
+  return createPortal(<div className={styles.backdrop}>
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Insight conversation" aria-describedby="insight-conversation-disclosure" className={styles.card}>
       <header className={styles.header}>
         <div><p className={styles.eyebrow}>Insights · {context.length} {context.length === 1 ? "small step" : "small steps"}</p><h2 className={styles.title}>Let’s bring it together</h2></div>
@@ -299,11 +360,17 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       <div className={styles.voiceArea}>
         <div className={styles.orbFrame} data-state={orbState} aria-hidden="true"><span className={styles.orbHalo} /><span className={styles.orb} /></div>
         <p role="status" className={styles.voiceStatus}>{status}</p>
-        <label className={styles.voiceChoice}>Voice <select aria-label="Voice" value={voice} disabled={!config || !config.speech_available || busy || dictation.active} onChange={(event) => changeVoice(event.target.value)}>{config?.voices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>) || <option value="marin">Marin</option>}</select></label>
+        <div className={styles.voicePicker}>
+          <label className={styles.voiceChoice}>Voice <select aria-label="Voice" value={voice} disabled={!config || !config.speech_available || busy || dictation.active} onChange={(event) => changeVoice(event.target.value)}>{config?.voices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>) || <option value="marin">Marin</option>}</select></label>
+          <button type="button" className={styles.voicePreview} aria-label={previewing ? "Stop voice preview" : "Preview voice"} title="Preview voice" disabled={!config?.speech_available || busy || playback === "preparing" || dictation.active} onClick={() => {
+            if (previewing) stopPlayback();
+            else void playText(VOICE_PREVIEW, voice, true);
+          }}><Icon name={previewing ? "stop" : "play"} /></button>
+        </div>
         <p id="insight-conversation-disclosure" className={styles.disclosure}>AI-generated voice</p>
       </div>
       <div ref={transcriptRef} className={styles.transcript} role="log" tabIndex={0} aria-label="Conversation transcript" aria-live="polite" aria-busy={busy}>
-        {!context.length ? <p className={styles.empty}>Bookmark a small step in Insights, then come back for a conversation about what you’re working on.</p> : null}
+        {!loading && !context.length ? <p className={styles.empty}>Open a concept and get its small step first, then return here to talk it through. You can preview your chosen voice now.</p> : null}
         {messages.map((item, index) => <div key={index} className={`${styles.message} ${item.role === "user" ? styles.userMessage : ""}`}><p className={styles.messageLabel}>{item.role === "assistant" ? "Your coach" : "You"}</p><p className={styles.messageText}>{item.content}</p></div>)}
         {dictation.transcript ? <p className={styles.empty}>{dictation.transcript}</p> : null}
         {sending ? <p className={styles.empty}>Your coach is replying…</p> : null}
@@ -311,8 +378,9 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
       {error ? <p role="alert" className={styles.error}>{error}</p> : null}
       {audioError || dictation.error ? <p role="alert" className={styles.error}>{audioError || dictation.error}</p> : null}
       {notice ? <p role="status" className={styles.notice}>{notice}</p> : null}
-      {config && !config.speech_available && messages.length ? <p className={styles.notice}>Voice playback is unavailable right now. You can continue by reading and typing.</p> : null}
+      {config && !config.speech_available ? <p role="status" className={styles.notice}>Voice playback is unavailable right now. {context.length ? "You can continue by reading and typing." : "You can still open a small step in Insights."}</p> : null}
       <div className={styles.controls}>
+        {!loading && !context.length ? <button type="button" className={`${styles.button} ${styles.primary}`} onClick={closeConversation}>Back to Insights</button> : null}
         {error && !messages.length ? <button type="button" className={`${styles.button} ${styles.primary}`} disabled={busy} onClick={() => setAttempt((value) => value + 1)}>Try again</button> : null}
         {latest ? <>
           <button type="button" className={`${styles.button} ${styles.primary}`} disabled={busy || playback === "preparing" || dictation.active || !config?.speech_available} aria-label={playback === "playing" ? "Pause guidance" : playback === "paused" ? "Resume guidance" : "Play guidance"} onClick={() => {
@@ -331,5 +399,5 @@ export default function InsightConversationCard({ userId, steps, onClose, intera
         <button type="submit" aria-label="Send message" className={styles.send} disabled={!draft.trim() || busy || dictation.active || !config?.conversation_available}><Icon name="send" /></button>
       </form> : null}
     </div>
-  </div>;
+  </div>, document.body);
 }
