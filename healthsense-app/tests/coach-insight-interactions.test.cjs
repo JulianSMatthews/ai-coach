@@ -110,10 +110,10 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       require(name) {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
-        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps }) {
+        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps, focus }) {
           const [playing, setPlaying] = react.useState(true);
           react.useEffect(() => { voiceLifecycles.mounts++; return () => { voiceLifecycles.unmounts++; }; }, []);
-          return require('react/jsx-runtime').jsx('div', { id: 'coach-insight-voice-controls', 'aria-label': 'Coach insight controls', 'data-user-id': userId, 'data-steps': steps,
+          return require('react/jsx-runtime').jsx('div', { id: 'coach-insight-voice-controls', 'aria-label': 'Coach insight controls', 'data-user-id': userId, 'data-steps': steps, 'data-focus': focus,
             children: require('react/jsx-runtime').jsx('button', { 'aria-label': playing ? 'Stop coach' : 'Start coach', 'aria-pressed': playing, onClick: () => setPlaying(value => !value) }) });
         } };
         if (name.startsWith('@/')) {
@@ -206,6 +206,10 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       const controls = all(tree, node => node.type === 'div' && node.props.id === 'coach-insight-voice-controls' && node.props['aria-label'] === 'Coach insight controls')[0];
       return controls ? { userId: controls.props['data-user-id'], steps: JSON.parse(JSON.stringify(controls.props['data-steps'])) } : null;
     },
+    conversationFocus: () => {
+      const controls = all(tree, node => node.type === 'div' && node.props.id === 'coach-insight-voice-controls')[0];
+      return controls?.props['data-focus'] ? JSON.parse(JSON.stringify(controls.props['data-focus'])) : null;
+    },
     voiceToolbarButtons: () => {
       const toolbar = all(tree, node => node.type === 'div' &&
         all(node, child => child.props?.id === 'coach-insight-voice-controls').length &&
@@ -282,7 +286,7 @@ function harness(reviewRequest = async () => sample(), coachRequest = async body
 }
 const coachingCalls = h => h.calls.filter(call => call.url === '/api/pillar-progress/coaching');
 
-test('voice starts from the header using only existing Tagged and explicitly generated steps', async t => {
+test('voice starts from the header with Suggested steps and all unopened focus concepts, excluding Tagged', async t => {
   const data = sample();
   const saved = { pillar_key: 'recovery', concept_key: 'sleep_quality', label: 'Sleep quality', score: 10,
     status: 'off_track', is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
@@ -296,9 +300,11 @@ test('voice starts from the header using only existing Tagged and explicitly gen
   const carouselHost = h.carousel().host;
   await h.click('Talk through small steps');
   assert.deepEqual(h.conversation(), { userId: '42', steps: [
-    { pillarKey: 'recovery', conceptKey: 'sleep_quality', guidanceGeneratedAt: saved.saved_guidance.generated_at, label: 'Sleep quality' },
     { pillarKey: 'purpose', conceptKey: 'concept_1', guidanceGeneratedAt: '2026-11-18T10:00:00Z', label: 'Concept 1' },
   ] });
+  assert.deepEqual(h.conversationFocus(), {
+    concepts: data.available_concepts, weekStart: '2026-11-16', through: '2026-11-18',
+  });
   assert.equal(coachingCalls(h).length, 1);
   assert.equal(h.calls.filter(call => call.url.endsWith('/conversation')).length, 0, 'The voice controls own explicit conversation generation');
   assert.deepEqual(h.rows(), rows, 'Voice leaves the visible concept cards and small steps unchanged');
@@ -311,12 +317,15 @@ test('voice starts from the header using only existing Tagged and explicitly gen
   for (const label of ['Previous concept', 'Next concept', 'Show Concept 1', 'Show Concept 2']) assert.ok(h.buttons().some(button => button.label === label));
 });
 
-test('starting voice without existing guidance never generates suggested concepts and a member change removes the session', async t => {
+test('starting voice passes unopened Suggested concepts to the voice controls and a member change removes the session', async t => {
   const h = harness(async url => sample({ userId: Number(new URL(url, 'https://app.test').searchParams.get('userId')) }));
   t.after(() => h.unmount()); await h.flush();
   const rows = h.rows();
   await h.click('Talk through small steps');
   assert.deepEqual(h.conversation(), { userId: '42', steps: [] });
+  assert.deepEqual(h.conversationFocus(), {
+    concepts: sample().available_concepts, weekStart: '2026-11-16', through: '2026-11-18',
+  });
   assert.deepEqual(h.rows(), rows);
   assert.equal(coachingCalls(h).length, 0);
   assert.equal(h.calls.length, 1);
@@ -325,6 +334,48 @@ test('starting voice without existing guidance never generates suggested concept
   assert.equal(h.conversation(), null);
   assert.deepEqual(h.voiceLifecycles, { mounts: 1, unmounts: 1 });
   assert.ok(h.buttons().some(button => button.label === 'Talk through small steps'));
+});
+
+test('starting voice from Tagged still selects the six lowest Suggested concepts, including unopened steps', async t => {
+  const data = sample({ offTrackCount: 9, focusCount: 8 });
+  data.available_concepts.reverse();
+  const saved = {
+    pillar_key: 'recovery', concept_key: 'sleep_quality', label: 'Sleep quality', score: 0,
+    status: 'off_track', is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+    saved_guidance: ai({ pillarKey: 'recovery', conceptKey: 'sleep_quality' }, { action: 'TAGGED STEP MUST NOT ENTER THE SUMMARY' }),
+  };
+  data.working_on_concepts = [saved]; data.review.working_on_count = 1;
+  const h = harness(async () => structuredClone(data));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Tagged');
+  assert.match(h.text(), /TAGGED STEP MUST NOT ENTER THE SUMMARY/);
+  await h.click('Talk through small steps');
+  assert.deepEqual(h.conversation(), { userId: '42', steps: [] });
+  const focus = h.conversationFocus();
+  assert.equal(focus.weekStart, '2026-11-16');
+  assert.equal(focus.through, '2026-11-18');
+  assert.deepEqual(focus.concepts.map(concept => concept.concept_key), [
+    'concept_1', 'concept_2', 'concept_3', 'concept_4', 'concept_5', 'concept_6',
+  ]);
+  assert.ok(focus.concepts.every(concept => !concept.is_working_on && concept.status === 'off_track'));
+  assert.deepEqual(h.rows().map(row => row.label), ['Sleep quality: tagged']);
+  assert.equal(coachingCalls(h).length, 0, 'The voice controls prepare unopened guidance, not the panel or Tagged view');
+});
+
+test('voice receives an empty focus when only Tagged steps exist and never substitutes the saved advice', async t => {
+  const data = sample({ offTrackCount: 0 });
+  data.working_on_concepts = [{
+    pillar_key: 'recovery', concept_key: 'sleep_quality', label: 'Sleep quality', score: 20,
+    status: 'off_track', is_working_on: true, saved_at: '2026-11-18T10:01:00Z',
+    saved_guidance: ai({ pillarKey: 'recovery', conceptKey: 'sleep_quality' }, { action: 'OLD TAGGED STEP' }),
+  }];
+  data.review.working_on_count = 1;
+  const h = harness(async () => structuredClone(data));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Tagged'); await h.click('Talk through small steps');
+  assert.deepEqual(h.conversation(), { userId: '42', steps: [] });
+  assert.deepEqual(h.conversationFocus(), { concepts: [], weekStart: '2026-11-16', through: '2026-11-18' });
+  assert.equal(coachingCalls(h).length, 0);
 });
 
 test('pausing and resuming the header coach preserves selected concept, scroll and cached step without generation', async t => {
@@ -619,7 +670,7 @@ test('a failed selected card retries only its own small-step request', async t =
   assert.match(h.rows()[0].text, /AI step for concept_1/);
   assert.deepEqual([...attempts], [['concept_1', 2]]);
   assert.equal(reviewCalls(h).length, 1);
-  assert.equal(coachingCalls(h)[0].options.signal.aborted, true);
+  assert.equal(coachingCalls(h)[0].options.signal.aborted, false, 'A settled request releases its cancellation listeners before retry');
 });
 
 test('non-AI, blank, mismatched and stale actions never become substitute advice', async t => {

@@ -5,9 +5,14 @@ import { useInsightDictation } from "@/lib/useInsightDictation";
 import { createInsightAudioChannel, type InsightAudioChannel } from "@/lib/insightAudio";
 import { insightVoiceRequest } from "@/lib/insightVoiceRequest";
 import { readCoachVoicePreferences } from "@/lib/coachVoicePreferences";
+import { requestConceptGuidance } from "@/lib/pillarProgress";
+import { insightStepKey, validInsightStep } from "@/lib/insightGuidanceCache";
+import type { CoachInsightConcept, PillarProgressGuidance } from "@/lib/api";
 import styles from "./InsightConversationCard.module.css";
 
 export type InsightConversationStep = { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string; label: string };
+type InsightConversationFocus = { concepts: CoachInsightConcept[]; weekStart: string; through: string };
+type StepReference = Omit<InsightConversationStep, "label">;
 type Message = { role: "user" | "assistant"; content: string };
 type VoiceConfig = { voices: { id: string; label: string }[]; default_voice: string; conversation_available: boolean; speech_available: boolean; accents?: { id: string; label: string }[]; default_accent?: string };
 type Playback = "idle" | "preparing" | "playing" | "paused";
@@ -16,6 +21,7 @@ const VOICES = new Set(["marin", "cedar", "coral", "sage", "alloy"]);
 const ACCENTS = new Set(["en-GB", "en-US"]);
 const BRITISH_ACCENT = { id: "en-GB", label: "British English" };
 const EMPTY_GUIDANCE = "To get started, open a concept in Insights and select Get small step. Then come back and we can talk it through together.";
+const NO_ATTENTION_GUIDANCE = "There are no suggested concepts needing attention right now. Your insights will update as you record your check-ins.";
 
 function validReply(value: unknown): value is { text: string } {
   return Boolean(value && typeof value === "object" && "text" in value && typeof value.text === "string" && value.text.trim() && value.text.length <= 1200);
@@ -32,6 +38,15 @@ function contextSignature(steps: { pillarKey: string; conceptKey: string; guidan
   return JSON.stringify(steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => [pillarKey, conceptKey, guidanceGeneratedAt]).sort());
 }
 
+function attentionConcepts(focus: InsightConversationFocus): CoachInsightConcept[] {
+  return focus.concepts.filter((concept) => concept.status === "off_track" && !concept.is_working_on)
+    .sort((left, right) => (left.score ?? 100) - (right.score ?? 100)).slice(0, 6);
+}
+
+function focusSignature(userId: string, focus?: InsightConversationFocus) {
+  return focus ? JSON.stringify(attentionConcepts(focus).map((concept) => insightStepKey(userId, concept, focus.weekStart, focus.through)).sort()) : "";
+}
+
 function Icon({ name }: { name: "wave" | "replay" | "mic" | "stop" }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {name === "wave" ? <path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4" /> : null}
@@ -41,15 +56,17 @@ function Icon({ name }: { name: "wave" | "replay" | "mic" | "stop" }) {
   </svg>;
 }
 
-export default function InsightConversationCard({ userId, steps, interactive = true, audioChannel }: {
+export default function InsightConversationCard({ userId, steps, focus, onStepReady, interactive = true, audioChannel }: {
   userId: string;
   steps: InsightConversationStep[];
+  focus?: InsightConversationFocus;
+  onStepReady?: (concept: CoachInsightConcept, step: PillarProgressGuidance) => void;
   interactive?: boolean;
   audioChannel?: InsightAudioChannel | null;
 }) {
-  // Keep the conversation stable while speaking; newly opened steps are picked
-  // up only when the member explicitly starts the coach again.
+  // Freeze the current suggestions while speaking. Changes take effect on Start.
   const [initialContext, setInitialContext] = useState(() => steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt })));
+  const [initialFocus, setInitialFocus] = useState(focus);
   const [context, setContext] = useState(initialContext);
   const [config, setConfig] = useState<VoiceConfig | null>(null);
   const [voice, setVoice] = useState("marin");
@@ -74,6 +91,9 @@ export default function InsightConversationCard({ userId, steps, interactive = t
   const accentSupportedRef = useRef(false);
   const pendingMessageRef = useRef<string | null>(null);
   const failedMessageRef = useRef<string | null>(null);
+  const preparedFocusSteps = useRef(new Map<string, StepReference>());
+  const stepReadyRef = useRef(onStepReady);
+  useEffect(() => { stepReadyRef.current = onStepReady; }, [onStepReady]);
 
   const releaseAudio = useCallback(() => {
     speechRun.current += 1;
@@ -246,6 +266,9 @@ export default function InsightConversationCard({ userId, steps, interactive = t
 
   useEffect(() => {
     const controller = new AbortController();
+    const preparationController = new AbortController();
+    const cancelPreparation = () => preparationController.abort();
+    controller.signal.addEventListener("abort", cancelPreparation, { once: true });
     conversationRequest.current = controller;
     setLoading(true);
     setPrepared(false);
@@ -274,7 +297,27 @@ export default function InsightConversationCard({ userId, steps, interactive = t
         setConfig({ ...payload, voices, accents });
         setVoice(chosen);
         let requestSteps = initialContext;
-        if (!requestSteps.length) {
+        if (initialFocus) {
+          if (attentionConcepts(initialFocus).length && !payload.conversation_available) throw new Error("Conversation unavailable");
+          requestSteps = await Promise.all(attentionConcepts(initialFocus).map(async (concept) => {
+            const key = insightStepKey(userId, concept, initialFocus.weekStart, initialFocus.through);
+            const existing = initialContext.find((step) => step.pillarKey === concept.pillar_key && step.conceptKey === concept.concept_key) || preparedFocusSteps.current.get(key);
+            if (existing) return existing;
+            const guidance = await insightVoiceRequest((signal) => requestConceptGuidance({
+              userId, pillarKey: concept.pillar_key, conceptKey: concept.concept_key,
+              weekStart: initialFocus.weekStart, through: initialFocus.through, signal,
+            }), preparationController.signal);
+            if (!validInsightStep(guidance, concept, initialFocus.weekStart, initialFocus.through)) throw new Error("Small step unavailable");
+            const reference = { pillarKey: concept.pillar_key, conceptKey: concept.concept_key, guidanceGeneratedAt: guidance.generated_at };
+            if (!controller.signal.aborted && !preparationController.signal.aborted && mounted.current) {
+              preparedFocusSteps.current.set(key, reference);
+              stepReadyRef.current?.(concept, guidance);
+            }
+            return reference;
+          }));
+          if (controller.signal.aborted) return;
+          setContext(requestSteps);
+        } else if (!requestSteps.length) {
           const sources = await insightVoiceRequest(async (signal) => {
             const result = await fetch(`/api/coach-insight/conversation-steps?${new URLSearchParams({ userId })}`, { cache: "no-store", signal });
             const sources: unknown = await result.json().catch(() => null);
@@ -289,7 +332,7 @@ export default function InsightConversationCard({ userId, steps, interactive = t
           setPrepared(true);
           if (payload.speech_available) {
             if (document.hidden) setNotice("Your guidance is ready. Tap the blue circle when you return.");
-            else void playText(EMPTY_GUIDANCE, chosen);
+            else void playText(initialFocus ? NO_ATTENTION_GUIDANCE : EMPTY_GUIDANCE, chosen);
           }
           return;
         }
@@ -314,20 +357,28 @@ export default function InsightConversationCard({ userId, steps, interactive = t
       } catch {
         if (!controller.signal.aborted && mounted.current) setError("Your voice guidance could not be prepared. Please try again.");
       } finally {
+        preparationController.abort();
+        controller.signal.removeEventListener("abort", cancelPreparation);
         if (!controller.signal.aborted && mounted.current) setLoading(false);
       }
     };
     void load();
     return () => controller.abort();
-  }, [attempt, initialContext, playText, userId]);
+  }, [attempt, initialContext, initialFocus, playText, userId]);
 
-  const latest = [...messages].reverse().find((item) => item.role === "assistant")?.content || (!loading && !context.length ? EMPTY_GUIDANCE : "");
+  const hasAttentionConcepts = Boolean(initialFocus && attentionConcepts(initialFocus).length);
+  const emptyGuidance = initialFocus ? hasAttentionConcepts ? "" : NO_ATTENTION_GUIDANCE : EMPTY_GUIDANCE;
+  const latest = [...messages].reverse().find((item) => item.role === "assistant")?.content || (!loading && !context.length ? emptyGuidance : "");
   const busy = loading || sending;
   const coachActive = loading || sending || playback === "preparing" || playback === "playing" || dictation.active;
   const coachPreparing = loading || sending || playback === "preparing" || dictation.status === "connecting";
   const refreshContext = () => {
     const next = steps.map(({ pillarKey, conceptKey, guidanceGeneratedAt }) => ({ pillarKey, conceptKey, guidanceGeneratedAt }));
-    if (contextSignature(next) === contextSignature(initialContext)) return false;
+    if (focus || initialFocus) {
+      const sameFocus = focusSignature(userId, focus) === focusSignature(userId, initialFocus);
+      const changedStep = next.some((step) => !context.some((current) => current.pillarKey === step.pillarKey && current.conceptKey === step.conceptKey && current.guidanceGeneratedAt === step.guidanceGeneratedAt));
+      if (sameFocus && !changedStep) return false;
+    } else if (contextSignature(next) === contextSignature(initialContext)) return false;
     stopPlayback();
     const channel = channelRef.current || createInsightAudioChannel();
     channelRef.current = channel;
@@ -335,6 +386,7 @@ export default function InsightConversationCard({ userId, steps, interactive = t
     setContext(next);
     setMessages([]);
     setInitialContext(next);
+    setInitialFocus(focus);
     setLoading(true);
     setPrepared(false);
     setError(null);
@@ -376,7 +428,7 @@ export default function InsightConversationCard({ userId, steps, interactive = t
     }
   };
   const orbState = dictation.status === "listening" ? "listening" : busy || playback === "preparing" || dictation.status === "connecting" ? "thinking" : playback === "playing" ? "speaking" : "idle";
-  const status = coachStopped ? "Coach stopped" : dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? !config ? "Connecting your voice…" : context.length ? "Bringing your small steps together…" : "Finding your small steps…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : "Open a small step to begin";
+  const status = coachStopped ? "Coach stopped" : dictation.status === "listening" ? "Listening to you…" : dictation.status === "connecting" ? "Connecting your microphone…" : loading ? !config ? "Connecting your voice…" : initialFocus ? "Preparing your suggested small steps…" : context.length ? "Bringing your small steps together…" : "Finding your small steps…" : sending ? "Thinking about your reply…" : playback === "preparing" ? "Preparing your voice…" : playback === "playing" ? "Speaking to you" : playback === "paused" ? "Voice paused" : context.length ? "Your small steps, one conversation" : initialFocus ? hasAttentionConcepts ? "Your suggested small steps" : "No concepts need attention right now" : "Open a small step to begin";
 
   const coachFailure = error || audioError || (!loading && config && !config.speech_available ? "Voice playback is unavailable right now." : null);
   const failure = coachFailure || dictation.error;

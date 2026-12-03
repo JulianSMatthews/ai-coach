@@ -110,17 +110,76 @@ export function progressWeekLabel(start: string, through: string): string {
   return start === through ? format(start) : `${format(start)} – ${format(through)}`;
 }
 
-export async function requestConceptGuidance(
-  selection: {
-    userId: string;
-    pillarKey: string;
-    conceptKey: string;
-    weekStart: string;
-    through: string;
-    signal: AbortSignal;
-  },
+type ConceptGuidanceSelection = {
+  userId: string;
+  pillarKey: string;
+  conceptKey: string;
+  weekStart: string;
+  through: string;
+  signal: AbortSignal;
+};
+type GuidanceRequest = { controller: AbortController; promise: Promise<PillarProgressGuidance>; callers: number; settled: boolean };
+const guidanceRequests = new WeakMap<typeof fetch, Map<string, GuidanceRequest>>();
+
+function guidanceCancelled(): Error {
+  const error = new Error("Guidance request cancelled");
+  error.name = "AbortError";
+  return error;
+}
+
+/** Share concurrent card and voice generation while keeping each caller cancellable. */
+export function requestConceptGuidance(
+  selection: ConceptGuidanceSelection,
   fetcher: typeof fetch = fetch,
 ): Promise<PillarProgressGuidance> {
+  if (selection.signal.aborted) return Promise.reject(guidanceCancelled());
+  let requests = guidanceRequests.get(fetcher);
+  if (!requests) {
+    requests = new Map();
+    guidanceRequests.set(fetcher, requests);
+  }
+  const key = JSON.stringify([selection.userId, selection.pillarKey, selection.conceptKey, selection.weekStart, selection.through]);
+  let shared = requests.get(key);
+  if (!shared) {
+    const controller = new AbortController();
+    const pending: GuidanceRequest = {
+      controller, callers: 0, settled: false,
+      promise: fetchConceptGuidance({ ...selection, signal: controller.signal }, fetcher),
+    };
+    shared = pending;
+    requests.set(key, pending);
+    const settle = () => {
+      pending.settled = true;
+      if (requests.get(key) === pending) requests.delete(key);
+    };
+    void pending.promise.then(settle, settle);
+  }
+  const request = shared;
+  return new Promise((resolve, reject) => {
+    let active = true;
+    request.callers += 1;
+    const release = () => {
+      if (!active) return false;
+      active = false;
+      selection.signal.removeEventListener("abort", cancel);
+      request.callers -= 1;
+      if (!request.callers && !request.settled) {
+        if (requests.get(key) === request) requests.delete(key);
+        request.controller.abort();
+      }
+      return true;
+    };
+    const cancel = () => { if (release()) reject(guidanceCancelled()); };
+    selection.signal.addEventListener("abort", cancel, { once: true });
+    if (selection.signal.aborted) cancel();
+    void request.promise.then(
+      (guidance) => { if (release()) resolve(guidance); },
+      (error: unknown) => { if (release()) reject(error); },
+    );
+  });
+}
+
+async function fetchConceptGuidance(selection: ConceptGuidanceSelection, fetcher: typeof fetch): Promise<PillarProgressGuidance> {
   const response = await fetcher("/api/pillar-progress/coaching", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

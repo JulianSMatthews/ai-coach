@@ -79,26 +79,30 @@ class InsightConversationStepsTests(unittest.TestCase):
         self.bookmark.assert_not_called()
         self.coaching_write.assert_not_called()
 
-    def test_archived_saved_steps_precede_current_caches_and_are_not_replaced_by_later_advice(self):
+    def test_only_current_untagged_attention_concepts_are_discovered(self):
         old = preference(guidance("archived_step", "An exact older saved step."))
         old["snapshot"]["label"] = "Original saved concept"
         self.preferences.return_value = [old]
-        self.add_cached("archived_step", score=0)
+        tagged, _, _ = self.add_cached("archived_step", score=0)
+        tagged["is_working_on"] = True
         self.add_cached("higher_step", score=100)
+        self.add_cached("unlogged_step", score=None)
         self.add_cached("lowest_step", score=3)
+        self.add_cached("another_step", score=50)
         result = conversation.get_insight_conversation_steps(42)["steps"]
-        self.assertEqual([step["concept_key"] for step in result], ["archived_step", "lowest_step", "higher_step"])
-        self.assertEqual(result[0], {**reference("archived_step"), "label": "Original saved concept"})
-        self.assertNotIn((42, "purpose", "archived_step"), [call.args for call in self.cache.call_args_list])
+        self.assertEqual([step["concept_key"] for step in result], ["lowest_step", "another_step"])
+        self.assertEqual([call.args for call in self.cache.call_args_list], [
+            (42, "purpose", "lowest_step"), (42, "purpose", "another_step"),
+        ])
+        self.preferences.assert_not_called()
         self.llm.assert_not_called()
 
-    def test_saved_step_remains_discoverable_after_its_pillar_is_inactive_and_week_changes(self):
+    def test_archived_tagged_steps_do_not_supply_context_when_current_focus_is_empty(self):
         saved = preference(guidance("retired_step"))
         self.preferences.return_value = [saved]
         self.progress["week"] = {"start": "2026-11-23", "through": "2026-11-25"}
-        self.assertEqual(conversation.get_insight_conversation_steps(42), {
-            "steps": [{**reference("retired_step"), "label": "Values"}],
-        })
+        self.assertEqual(conversation.get_insight_conversation_steps(42), {"steps": []})
+        self.preferences.assert_not_called()
         self.cache.assert_not_called()
         self.context.assert_not_called()
         self.llm.assert_not_called()
@@ -127,24 +131,33 @@ class InsightConversationStepsTests(unittest.TestCase):
         other = preference(guidance("other_saved_step"))
         self.preferences.side_effect = lambda user: [own] if user == 42 else [other]
         self.add_cached("only_member_42", user=42)
-        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(42)["steps"]], ["own_saved_step", "only_member_42"])
-        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(43)["steps"]], ["other_saved_step"])
-        self.assertEqual([call.args for call in self.preferences.call_args_list], [(42,), (43,)])
+        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(42)["steps"]], ["only_member_42"])
+        self.assertEqual(conversation.get_insight_conversation_steps(43), {"steps": []})
+        self.preferences.assert_not_called()
         self.assertEqual([call.args[0] for call in self.cache.call_args_list], [42, 43])
 
-    def test_results_are_unique_bounded_references_and_discovery_does_not_upgrade_legacy_flags(self):
+    def test_results_match_the_six_lowest_suggestions_and_do_not_upgrade_legacy_flags(self):
         saved = preference(guidance("saved_step"))
         self.preferences.return_value = [saved, saved, {"pillar_key": "purpose", "concept_key": "legacy", "working_on": True}]
-        for index in range(15):
+        for index in reversed(range(15)):
             self.add_cached(f"concept_{index}", score=index)
         result = conversation.get_insight_conversation_steps(42)["steps"]
-        self.assertEqual(len(result), 12)
-        self.assertEqual(result[0]["concept_key"], "saved_step")
-        self.assertEqual([step["concept_key"] for step in result[1:]], [f"concept_{index}" for index in range(11)])
+        self.assertEqual([step["concept_key"] for step in result], [f"concept_{index}" for index in range(6)])
         self.assertTrue(all(set(step) == {"pillar_key", "concept_key", "guidance_generated_at", "label"} for step in result))
-        self.assertEqual(len({(step["pillar_key"], step["concept_key"]) for step in result}), 12)
+        self.assertEqual(len({(step["pillar_key"], step["concept_key"]) for step in result}), 6)
         self.bookmark.assert_not_called()
         self.write.assert_not_called()
+
+    def test_uncached_focus_suggestions_are_not_replaced_with_lower_ranked_cached_steps(self):
+        for index in range(8):
+            self.add_cached(f"concept_{index}", score=index)
+        del self.cached[(42, "purpose", "concept_0")]
+        self.cached[(42, "purpose", "concept_1")][0]["generated_at"] = "not a timestamp"
+        result = conversation.get_insight_conversation_steps(42)["steps"]
+        self.assertEqual([step["concept_key"] for step in result], [f"concept_{index}" for index in range(2, 6)])
+        self.assertEqual([call.args[2] for call in self.cache.call_args_list], [f"concept_{index}" for index in range(6)])
+        self.llm.assert_not_called()
+        self.coaching_write.assert_not_called()
 
     def test_genuinely_empty_context_stays_empty_without_creating_advice_or_preference_rows(self):
         self.assertEqual(conversation.get_insight_conversation_steps(42), {"steps": []})
@@ -173,7 +186,30 @@ class InsightConversationTests(unittest.TestCase):
         self.assertEqual(data, {"verified_small_steps": [{"concept": "Values", "small_step": guidance()["action"]}],
                                 "recent_messages": [], "latest_question": None})
         self.assertNotIn('"score"', prompt)
+        self.assertIn("Summarise the small-step suggestions for all 1 concepts needing attention", prompt)
+        self.assertIn("Do not reflect on Tagged items", prompt)
+        self.assertIn("Do not ask a question", prompt)
+        self.assertNotIn("End with one short, easy question", prompt)
         self.assertEqual(self.llm.call_args.kwargs["user_id"], 42)
+
+    def test_initial_summary_covers_every_attention_concept_and_its_verified_suggestion_in_order(self):
+        self.preferences.return_value = []
+        steps = [guidance(f"concept_{index}", f"Exact suggested action {index}.") for index in range(6)]
+        for index, step in enumerate(steps):
+            step["concept_label"] = f"Attention concept {index}"
+        by_concept = {step["concept_key"]: step for step in steps}
+        self.cache.side_effect = lambda user, pillar, concept: (by_concept[concept], {"trusted_context": True})
+        conversation.generate_insight_conversation(42, [reference(step["concept_key"]) for step in steps])
+        prompt = self.llm.call_args.args[0]
+        data = json.loads(prompt.split("\nCONVERSATION DATA:\n")[1])
+        self.assertEqual(data["verified_small_steps"], [
+            {"concept": step["concept_label"], "small_step": step["action"]} for step in steps
+        ])
+        self.assertIn("all 6 concepts needing attention, in the supplied order", prompt)
+        self.assertIn("Name each concept and briefly describe its suggested action, without omitting any concept", prompt)
+        self.assertNotIn("combined introduction", prompt)
+        self.assertNotIn("End with one short, easy question", prompt)
+        self.assertEqual(self.llm.call_args.kwargs["context_meta"], {"step_count": 6, "follow_up": False})
 
     def test_combines_saved_and_cached_steps_using_only_exact_trusted_references(self):
         second = guidance("meaningful_action", "Make room for a brief meaningful conversation today.")
@@ -216,6 +252,8 @@ class InsightConversationTests(unittest.TestCase):
         conversation.generate_insight_conversation(42, [reference()], messages, "How could I begin?")
         prompt = self.llm.call_args.args[0]
         self.assertIn("60–100 words", prompt)
+        self.assertIn("End with one short, easy question", prompt)
+        self.assertNotIn("Summarise the small-step suggestions", prompt)
         data = json.loads(prompt.split("\nCONVERSATION DATA:\n")[1])
         self.assertEqual(data["recent_messages"], messages)
         self.assertEqual(data["latest_question"], "How could I begin?")

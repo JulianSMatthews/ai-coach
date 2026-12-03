@@ -75,7 +75,7 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
     return Response.json(data);
   };
   const helperExports = {};
-  vm.runInNewContext(helperCode, { exports: helperExports, fetch: fetcher, Date, Error });
+  vm.runInNewContext(helperCode, { exports: helperExports, fetch: fetcher, Date, Error, AbortController });
   const paletteExports = {};
   vm.runInNewContext(paletteCode, { exports: paletteExports });
   const iconExports = {};

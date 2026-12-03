@@ -7,7 +7,7 @@ const ts = require('typescript');
 const compiled = ts.transpileModule(fs.readFileSync('src/lib/pillarProgress.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017 },
 }).outputText;
-const context = { exports: {}, fetch, Date };
+const context = { exports: {}, fetch, Date, AbortController };
 vm.runInNewContext(compiled, context);
 const { progressScoreLabel, progressStatusLabel, progressStatusColor, conceptProgressAriaLabel, conceptProgressShortLabel, sortProgressPillars, progressPillarOverview, requestConceptGuidance } = context.exports;
 
@@ -82,13 +82,17 @@ test('an empty overview still shows six unselected pillars and preserves future 
 const selection = () => ({ userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-18', signal: new AbortController().signal });
 const guidance = (overrides = {}) => ({ source: 'ai', pillar_key: 'purpose', concept_key: 'contribution_connection', week_start: '2026-11-16', through: '2026-11-18', action: 'Choose one small act of kindness.', ...overrides });
 
-test('guidance request sends only the selected concept and preserves cancellation', async () => {
-  const picked = selection();
+test('guidance request sends only the selected concept and releases cancellation after completion', async () => {
+  const controller = new AbortController();
+  const picked = { ...selection(), signal: controller.signal };
+  let upstreamSignal;
   const result = await requestConceptGuidance(picked, async (url, options) => {
     assert.equal(url, '/api/pillar-progress/coaching');
     assert.equal(options.method, 'POST');
     assert.deepEqual(JSON.parse(options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection' });
-    assert.equal(options.signal, picked.signal);
+    upstreamSignal = options.signal;
+    assert.notEqual(upstreamSignal, picked.signal, 'The upstream request has its own shared cancellation signal');
+    assert.equal(upstreamSignal.aborted, false);
     assert.equal(options.cache, 'no-store');
     return Response.json(guidance());
   });
@@ -96,6 +100,8 @@ test('guidance request sends only the selected concept and preserves cancellatio
   assert.equal(result.action, 'Choose one small act of kindness.');
   assert.equal(Object.hasOwn(result, 'insight'), false);
   assert.equal(Object.hasOwn(result, 'reflection'), false);
+  controller.abort();
+  assert.equal(upstreamSignal.aborted, false, 'Cancelling a completed caller does not abort the settled upstream request');
 });
 
 test('other concepts, weeks, non-AI and missing guidance are rejected without a fallback', async () => {
