@@ -53,6 +53,7 @@ function harness({ request, getMedia, nativeIOS = false, microphoneReady, microp
     exports: {}, AbortController, Error, Promise, Date,
     require(name) {
       if (name === 'react') return react;
+      if (name === '@/lib/speechUsage') return { beginSpeechUsage: () => () => {} };
       if (name === '@capacitor/core') return { Capacitor: {
         isNativePlatform: () => nativeIOS, getPlatform: () => nativeIOS ? 'ios' : 'web',
       } };

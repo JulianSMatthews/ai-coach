@@ -772,7 +772,7 @@ def run_nudge(user_id: int, kind: str, context: dict | None = None):
         return
 
     # Compose & send
-    msg = compose_prompt(kind, context or {})
+    msg = compose_prompt(kind, context or {}, user_id=user_id)
     send_message(user.phone, msg)
     _audit(user_id, kind, {"context": context or {}, "msg": msg})
 

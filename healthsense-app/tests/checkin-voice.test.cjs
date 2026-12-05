@@ -66,7 +66,7 @@ function harness({ utterances = ["Save.", "Pause."], permissionError, recognitio
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText;
   const context = {
-    exports: {}, require: (name) => name === "react" ? react : name === "@capacitor/core" ? {
+    exports: {}, require: (name) => name === "@/lib/speechUsage" ? { beginSpeechUsage: () => () => {} } : name === "react" ? react : name === "@capacitor/core" ? {
       Capacitor: { isNativePlatform: () => nativeIOS, getPlatform: () => nativeIOS ? "ios" : "web" },
     } : sdk,
     navigator: { mediaDevices: { getUserMedia: getMedia || media }, audioSession: hasAudioSession ? audioSession : undefined },

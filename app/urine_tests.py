@@ -575,7 +575,7 @@ def _validate_analysis_payload(parsed: dict[str, Any], *, model: str, duration_m
     }
 
 
-def analyse_urine_test_photo(image_data_url: str) -> dict[str, Any]:
+def analyse_urine_test_photo(image_data_url: str, *, user_id: int | None = None) -> dict[str, Any]:
     if not _analysis_enabled():
         return {
             **_default_result_payload(),
@@ -653,6 +653,11 @@ def analyse_urine_test_photo(image_data_url: str) -> dict[str, Any]:
             ]
         )
         duration_ms = int((time.perf_counter() - started_at) * 1000)
+        from .ai_usage import record_llm_response
+
+        record_llm_response(response, user_id=user_id, model=model,
+                            touchpoint="urine_test_analysis", prompt_text=system_prompt + user_text,
+                            duration_ms=duration_ms)
         raw_text = str(getattr(response, "content", "") or "").strip()
         parsed = _extract_json_object(raw_text)
         if not parsed:
@@ -806,7 +811,7 @@ def record_urine_test_capture(session, *, user_id: int, payload: dict[str, Any] 
         "image_payload_bytes": len(image_data_url.encode("utf-8")) if image_data_url else 0,
         "image_storage": "not_persisted",
     }
-    result_payload = analyse_urine_test_photo(image_data_url) if image_data_url else _default_result_payload()
+    result_payload = analyse_urine_test_photo(image_data_url, user_id=user_id) if image_data_url else _default_result_payload()
     result_payload["capture_stage"] = image_metadata["capture_stage"]
     interpretation_status = str(result_payload.get("interpretation_status") or "queued").strip().lower()
     row_status = (

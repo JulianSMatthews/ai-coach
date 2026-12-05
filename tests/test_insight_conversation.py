@@ -327,7 +327,10 @@ class InsightSpeechTests(unittest.TestCase):
         self.assertIn("British English accent", options["instructions"])
         self.assertIn("British English pronunciation", options["instructions"])
         self.assertEqual(self.usage.call_args.kwargs["user_id"], 42)
-        self.assertEqual(self.usage.call_args.kwargs["meta"], {"voice": "cedar", "accent": "en-GB"})
+        self.assertEqual(self.usage.call_args.kwargs["meta"], {"voice": "cedar", "accent": "en-GB",
+                         "feature": "insight_conversation_speech", "usage_source": "estimate"})
+        self.assertEqual(self.usage.call_args.kwargs["unit_type"], "tts_chars")
+        self.assertTrue(self.usage.call_args.kwargs["request_id"].startswith("insight-tts-"))
         self.llm.assert_not_called()
 
     def test_selected_accent_controls_pronunciation_without_changing_the_voice_or_spoken_text(self):
@@ -341,7 +344,8 @@ class InsightSpeechTests(unittest.TestCase):
                 self.assertIn(name + " accent", options["instructions"])
                 self.assertIn(name + " pronunciation", options["instructions"])
                 self.assertNotIn(other, options["instructions"])
-                self.assertEqual(self.usage.call_args.kwargs["meta"], {"voice": "marin", "accent": accent})
+                self.assertEqual(self.usage.call_args.kwargs["meta"], {"voice": "marin", "accent": accent,
+                                 "feature": "insight_conversation_speech", "usage_source": "estimate"})
         self.llm.assert_not_called()
 
     def test_invalid_accents_never_reach_the_speech_provider_or_usage_logging(self):

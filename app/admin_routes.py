@@ -953,6 +953,7 @@ def _rationalise_education_programme_summaries(
                     model=str(generated.get("model") or ""),
                     duration_ms=int(generated.get("duration_ms") or 0),
                     response_preview=str(generated.get("content") or ""),
+                    usage_request_id=generated.get("ai_usage_request_id"),
                     context_meta={
                         "programme_id": programme_id_int,
                         "programme_name": row_result["programme_name"],
@@ -2108,10 +2109,15 @@ def _invoke_education_llm_prompt(
     )
     response = client.invoke(prompt)
     duration_ms = int((time.perf_counter() - t0) * 1000)
+    from .ai_usage import record_llm_response
+
+    usage_request_id = record_llm_response(response, model=resolved_model, touchpoint=touchpoint,
+                        prompt_text=prompt, duration_ms=duration_ms)
     content = _coerce_llm_content(getattr(response, "content", None)).strip()
     return {
         "model": resolved_model,
         "duration_ms": duration_ms,
+        "ai_usage_request_id": usage_request_id,
         "content": content,
         "prompt": prompt,
     }
@@ -2129,6 +2135,7 @@ def _log_education_llm_generation(
     task_label: str,
     prompt_blocks: dict[str, object],
     block_order: list[str],
+    usage_request_id: str | None = None,
 ) -> None:
     try:
         log_llm_prompt(
@@ -2138,11 +2145,12 @@ def _log_education_llm_generation(
             model=model,
             duration_ms=duration_ms,
             response_preview=response_preview[:4000],
-            context_meta=context_meta,
+            context_meta={**context_meta, **({"ai_usage_request_id": usage_request_id} if usage_request_id else {})},
             prompt_variant=prompt_variant,
             task_label=task_label[:160],
             prompt_blocks=prompt_blocks,
             block_order=block_order,
+            meter_usage=False,
         )
     except Exception:
         pass
@@ -2200,6 +2208,7 @@ def _generate_education_day_with_llm(
         "day": generated_day,
         "model": llm_result["model"],
         "duration_ms": llm_result["duration_ms"],
+        "ai_usage_request_id": llm_result.get("ai_usage_request_id"),
         "content": llm_result["content"],
         "prompt": prompt,
         "context": programme_context,
@@ -2236,6 +2245,7 @@ def _generate_education_programme_with_llm(
         "programme": generated_programme,
         "model": llm_result["model"],
         "duration_ms": llm_result["duration_ms"],
+        "ai_usage_request_id": llm_result.get("ai_usage_request_id"),
         "content": llm_result["content"],
         "prompt": prompt,
         "context": programme_context,
@@ -2263,6 +2273,7 @@ def _generate_education_programme_insights_with_llm(
         "insights": generated_insights,
         "model": llm_result["model"],
         "duration_ms": llm_result["duration_ms"],
+        "ai_usage_request_id": llm_result.get("ai_usage_request_id"),
         "content": llm_result["content"],
         "prompt": prompt,
         "context": programme_context,
@@ -2434,6 +2445,7 @@ def _generate_education_programme_summary_with_llm(
         "word_count": word_count,
         "model": llm_result.get("model"),
         "duration_ms": llm_result.get("duration_ms"),
+        "ai_usage_request_id": llm_result.get("ai_usage_request_id"),
         "content": llm_result.get("content"),
         "prompt": prompt,
     }
@@ -2465,6 +2477,7 @@ def _generate_education_programme_outline_with_llm(
         "programme": generated_programme,
         "model": llm_result["model"],
         "duration_ms": llm_result["duration_ms"],
+        "ai_usage_request_id": llm_result.get("ai_usage_request_id"),
         "content": llm_result["content"],
         "prompt": prompt,
         "context": programme_context,
@@ -2601,6 +2614,7 @@ def _generate_education_programme_via_outline(
                     "day_index": day_index,
                     "model": day_result["model"],
                     "duration_ms": day_result["duration_ms"],
+                    "ai_usage_request_id": day_result.get("ai_usage_request_id"),
                     "content": day_result["content"],
                     "prompt": day_result["prompt"],
                     "context": day_result["context"],
@@ -3803,6 +3817,11 @@ def test_prompt_template(
             )
             resp = client.invoke(assembly.text)
             duration = time.perf_counter() - t0
+            from .ai_usage import record_llm_response
+
+            record_llm_response(resp, user_id=user_id, model=resolved_model,
+                                touchpoint=f"admin_test_{touchpoint}", prompt_text=assembly.text,
+                                duration_ms=int(duration * 1000))
             content = (getattr(resp, "content", "") or "").strip()
             llm_raw = content
             llm_preview = f"<h3>LLM Response (took {duration:.2f}s, model={html.escape(resolved_model)})</h3><pre>{html.escape(content[:1000])}</pre>"
@@ -6034,6 +6053,7 @@ async def regenerate_education_concept_programme_with_llm(request: Request):
                 model=resolved_model,
                 duration_ms=int(direct_result.get("duration_ms") or 0),
                 response_preview=str(direct_result.get("content") or ""),
+                usage_request_id=direct_result.get("ai_usage_request_id"),
                 context_meta={
                     "programme_name": programme_context["programme_name"],
                     "programme_code": programme_context["programme_code"],
@@ -6083,6 +6103,7 @@ async def regenerate_education_concept_programme_with_llm(request: Request):
                 model=str(outline_result.get("model") or resolved_model),
                 duration_ms=int(outline_result.get("duration_ms") or 0),
                 response_preview=str(outline_result.get("content") or ""),
+                usage_request_id=outline_result.get("ai_usage_request_id"),
                 context_meta={
                     "programme_name": programme_context["programme_name"],
                     "programme_code": programme_context["programme_code"],
@@ -6112,6 +6133,7 @@ async def regenerate_education_concept_programme_with_llm(request: Request):
                     model=str(day_log.get("model") or resolved_model),
                     duration_ms=int(day_log.get("duration_ms") or 0),
                     response_preview=str(day_log.get("content") or ""),
+                    usage_request_id=day_log.get("ai_usage_request_id"),
                     context_meta={
                         "programme_name": programme_context["programme_name"],
                         "programme_code": programme_context["programme_code"],
@@ -6158,6 +6180,7 @@ async def regenerate_education_concept_programme_with_llm(request: Request):
                     model=str(insight_result.get("model") or resolved_model),
                     duration_ms=int(insight_result.get("duration_ms") or 0),
                     response_preview=str(insight_result.get("content") or ""),
+                    usage_request_id=insight_result.get("ai_usage_request_id"),
                     context_meta={
                         "programme_name": programme_context["programme_name"],
                         "programme_code": programme_context["programme_code"],
@@ -6251,6 +6274,7 @@ async def generate_education_concept_programme_insights_with_llm(request: Reques
             model=resolved_model,
             duration_ms=int(result.get("duration_ms") or 0),
             response_preview=str(result.get("content") or ""),
+            usage_request_id=result.get("ai_usage_request_id"),
             context_meta={
                 "programme_name": programme_context["programme_name"],
                 "programme_code": programme_context["programme_code"],
@@ -6388,6 +6412,10 @@ async def generate_education_programme_day_with_llm(request: Request):
         )
         response = client.invoke(prompt)
         duration_ms = int((time.perf_counter() - t0) * 1000)
+        from .ai_usage import record_llm_response
+
+        usage_request_id = record_llm_response(response, model=resolved_model, touchpoint=EDUCATION_DAY_LLM_TOUCHPOINT,
+                            prompt_text=prompt, duration_ms=duration_ms)
         content = _coerce_llm_content(getattr(response, "content", None)).strip()
     except Exception as exc:
         raise HTTPException(500, f"LLM day generation failed: {exc}")
@@ -6412,7 +6440,9 @@ async def generate_education_programme_day_with_llm(request: Request):
             model=resolved_model,
             duration_ms=duration_ms,
             response_preview=content[:4000],
+            meter_usage=False,
             context_meta={
+                "ai_usage_request_id": usage_request_id,
                 "programme_name": programme_context["programme_name"],
                 "programme_code": programme_context["programme_code"],
                 "pillar_key": programme_context["pillar_key"],
@@ -6550,6 +6580,7 @@ async def generate_education_programme_day_questions_with_llm(request: Request):
         model=resolved_model,
         duration_ms=duration_ms,
         response_preview=content,
+        usage_request_id=llm_result.get("ai_usage_request_id"),
         context_meta={
             "programme_name": programme_context["programme_name"],
             "programme_code": programme_context["programme_code"],

@@ -68,7 +68,7 @@ def get_llm_client(
         return ChatOpenAI(model=model_name, temperature=0, api_key=api_key)
     return _llm_assessment if is_assessment_touchpoint(touchpoint) else _llm_coaching
 
-def compose_prompt(kind: str, context: dict) -> str:
+def compose_prompt(kind: str, context: dict, *, user_id: int | None = None) -> str:
     """
     kind: 'daily_micro_nudge' | 'weekly_reflection' | 'review_30d' | 'timeout_followup'
     context: dict with pillar/level/history etc.
@@ -84,7 +84,12 @@ Instruction: {base}
 User context: {context}
 Write the message (max 220 chars)."""
     client = get_llm_client()
-    return client.invoke(prompt).content.strip()
+    response = client.invoke(prompt)
+    from .ai_usage import record_llm_response
+
+    record_llm_response(response, user_id=user_id, model=coaching_model,
+                        touchpoint=f"scheduled_{kind}", prompt_text=prompt)
+    return response.content.strip()
 
 EMBED_DIM = int(os.getenv("KB_EMBED_DIM", "1536"))
 

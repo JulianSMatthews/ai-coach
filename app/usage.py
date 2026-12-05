@@ -18,11 +18,15 @@ from .models import (
     UsageRollupDaily,
     UsageSettings,
     LLMPromptLog,
+    User,
+)
+from .ai_pricing import (
+    AZURE_PRICE_SOURCE, PRICE_CHECKED_AT, PRICE_SOURCES, model_key,
+    number, price_event, summarize_events, text_rates, usd_to_gbp,
 )
 
 
 _USAGE_SCHEMA_READY = False
-PRIMARY_LLM_RATE_MODELS = ("gpt-5-mini", "gpt-5.1")
 
 
 def _load_usage_settings() -> UsageSettings | None:
@@ -87,10 +91,13 @@ def _normalize_llm_model_rates(value) -> dict[str, dict[str, float]]:
             else raw_rates.get("out")
         )
         clean: dict[str, float] = {}
-        if rate_in is not None:
+        if number(rate_in, positive=True) is not None:
             clean["input"] = rate_in
-        if rate_out is not None:
+        if number(rate_out, positive=True) is not None:
             clean["output"] = rate_out
+        cached = number(raw_rates.get("cached", raw_rates.get("input_cached", raw_rates.get("cached_input"))), positive=True)
+        if cached is not None:
+            clean["cached"] = cached
         if not clean:
             continue
         normalized[model_key] = clean
@@ -98,18 +105,9 @@ def _normalize_llm_model_rates(value) -> dict[str, dict[str, float]]:
 
 
 def _primary_llm_model_rates(value) -> dict[str, dict[str, float]]:
-    normalized = _normalize_llm_model_rates(value)
-    if not normalized:
-        return {}
-    selected: dict[str, dict[str, float]] = {}
-    for allowed in PRIMARY_LLM_RATE_MODELS:
-        allowed_norm = _normalize_model_name(allowed)
-        for model_name, rates in normalized.items():
-            if _normalize_model_name(model_name) != allowed_norm:
-                continue
-            selected[allowed] = dict(rates)
-            break
-    return selected
+    # Retain the public helper name for callers, but never discard configured
+    # models. Templates and the API support arbitrary model overrides.
+    return _normalize_llm_model_rates(value)
 
 
 def _extract_llm_model_rates(meta) -> dict[str, dict[str, float]]:
@@ -150,47 +148,11 @@ def resolve_llm_rates(
     settings: dict | None = None,
 ) -> tuple[float, float, str, str | None]:
     resolved_settings = settings if isinstance(settings, dict) else get_usage_settings()
-    default_in, src_in, default_out, src_out = _default_llm_rates_from_settings(resolved_settings)
-    model_rates = _primary_llm_model_rates((resolved_settings or {}).get("llm_model_rates"))
-    if not model_rates:
-        if "db" in (src_in, src_out):
-            source = "db"
-        elif "env" in (src_in, src_out):
-            source = "env"
-        else:
-            source = "default"
-        return default_in, default_out, source, None
-
-    key_raw = (model or "").strip()
-    key_norm = _normalize_model_name(model)
-    matched_key = None
-    if key_raw and key_raw in model_rates:
-        matched_key = key_raw
-    elif key_norm:
-        for candidate in model_rates.keys():
-            if _normalize_model_name(candidate) == key_norm:
-                matched_key = candidate
-                break
-    if matched_key is None:
-        if "db" in (src_in, src_out):
-            source = "db"
-        elif "env" in (src_in, src_out):
-            source = "env"
-        else:
-            source = "default"
-        return default_in, default_out, source, None
-
-    matched = model_rates.get(matched_key) or {}
-    model_in = _to_float(matched.get("input"))
-    model_out = _to_float(matched.get("output"))
-    rate_in = default_in if model_in is None else float(model_in)
-    rate_out = default_out if model_out is None else float(model_out)
-    if model_in is not None and model_out is not None:
-        source = "model_db"
-    else:
-        fallback_src = src_in if model_in is None else src_out
-        source = f"model_db+{fallback_src}"
-    return rate_in, rate_out, source, matched_key
+    effective_model = (model or "").strip() or (os.getenv("LLM_MODEL") or "").strip() or "gpt-5.1"
+    rates = text_rates(effective_model, resolved_settings)
+    # Legacy callers require numeric rates. New summaries expose unknown costs
+    # as null + unpriced_events rather than interpreting these zeros as free.
+    return float(rates["input"] or 0), float(rates["output"] or 0), rates["source"], rates["model"]
 
 
 def _tts_rate_gbp_per_1m_chars() -> tuple[float, str]:
@@ -469,6 +431,35 @@ def _log_usage_event_with_session(
         tag=tag,
         meta=meta,
     )
+    if product in {"llm", "tts", "stt", "avatar"} and cost_estimate is None:
+        # Resolve once at recording time so future rate/FX edits do not rewrite
+        # historical estimates. The metering event still survives if pricing is
+        # unavailable; no provider or network calls occur in this path.
+        snapshot_meta = dict(_meta_to_dict(meta))
+        try:
+            settings = get_usage_settings()
+            amount, rate_source, estimated, warnings = price_event(row, settings)
+            if amount is not None:
+                row.cost_estimate = amount
+                row.currency = "GBP"
+            snapshot_meta["rate_source"] = rate_source
+            snapshot_meta["pricing_snapshot_at"] = datetime.now(timezone.utc).isoformat()
+            snapshot_meta["pricing_estimated"] = estimated or any(
+                marker in rate_source for marker in ("estimate", "fallback", "reference", "generic")
+            )
+            if "official_fallback" in rate_source:
+                snapshot_meta["price_checked_at"] = PRICE_CHECKED_AT
+                snapshot_meta["pricing_source_url"] = PRICE_SOURCES.get(model_key(resolved_model))
+            elif "azure_uksouth_reference" in rate_source:
+                snapshot_meta["price_checked_at"] = PRICE_CHECKED_AT
+                snapshot_meta["pricing_source_url"] = AZURE_PRICE_SOURCE
+            if "fx_" in rate_source:
+                snapshot_meta["pricing_usd_to_gbp"] = usd_to_gbp()[0]
+            if warnings:
+                snapshot_meta["pricing_warnings"] = warnings
+        except Exception:
+            snapshot_meta["pricing_warnings"] = ["pricing_snapshot_unavailable"]
+        row.meta = snapshot_meta
     s.add(row)
 
 
@@ -705,221 +696,115 @@ def _estimate_tts_cost(chars: float) -> tuple[float, float, str]:
     return cost, rate, source
 
 
-def get_tts_usage_summary(
-    *,
-    start_utc: datetime,
-    end_utc: datetime,
-    tag: str | None = None,
-    user_id: int | None = None,
-) -> dict:
+# Public compatibility alias used by admin transaction details.
+price_usage_event = price_event
+
+
+def _read_usage_events(*, start_utc, end_utc, products, tag=None, user_id=None, club_id=None):
     ensure_usage_schema()
-    with SessionLocal() as s:
-        q = s.query(
-            func.count(UsageEvent.id).label("events"),
-            func.sum(
-                case(
-                    (UsageEvent.unit_type == "tts_chars", UsageEvent.units),
-                    else_=0.0,
-                )
-            ).label("chars"),
-            func.sum(
-                case(
-                    (UsageEvent.unit_type == "tts_chars", UsageEvent.cost_estimate),
-                    else_=0.0,
-                )
-            ).label("cost_sum"),
-        ).filter(
+    with SessionLocal() as session:
+        query = session.query(UsageEvent).filter(
             UsageEvent.created_at >= start_utc,
             UsageEvent.created_at < end_utc,
-            UsageEvent.product == "tts",
+            UsageEvent.product.in_(products),
         )
+        if user_id is not None:
+            query = query.filter(UsageEvent.user_id == user_id)
         if tag:
-            q = q.filter(UsageEvent.tag == tag)
-        if user_id:
-            q = q.filter(UsageEvent.user_id == user_id)
-        row = q.one_or_none()
+            query = query.filter(UsageEvent.tag == tag)
+        if club_id is not None:
+            query = query.join(User, User.id == UsageEvent.user_id).filter(User.club_id == club_id)
+        return query.order_by(UsageEvent.created_at, UsageEvent.id).all()
 
-    events = int(row.events or 0) if row else 0
-    chars = float(row.chars or 0.0) if row else 0.0
-    cost_sum = float(row.cost_sum or 0.0) if row else 0.0
+
+def get_ai_usage_summary(*, start_utc: datetime, end_utc: datetime, user_id: int | None = None, club_id: int | None = None) -> dict:
+    """Recorded AI costs, scoped in SQL; unknown prices remain explicitly absent.
+
+    Known amounts are a subtotal if unpriced_events is nonzero. Missing IDs on
+    historical events cannot safely be deduplicated into provider requests.
+    """
+    events = _read_usage_events(start_utc=start_utc, end_utc=end_utc,
+                                products=("llm", "tts", "stt", "avatar"),
+                                user_id=user_id, club_id=club_id)
+    settings = get_usage_settings()
+    avatar_rate, _ = _avatar_rate_gbp_per_minute()
+    if number(avatar_rate, positive=True) is not None:
+        settings["avatar_gbp_per_minute"] = avatar_rate
+    return summarize_events(events, settings)
+
+
+def _product_usage_summary(*, start_utc, end_utc, product, tag=None, user_id=None):
+    events = _read_usage_events(start_utc=start_utc, end_utc=end_utc,
+                                products=(product,), tag=tag, user_id=user_id)
+    settings = get_usage_settings()
+    if product == "avatar":
+        rate, _ = _avatar_rate_gbp_per_minute()
+        if number(rate, positive=True) is not None:
+            settings["avatar_gbp_per_minute"] = rate
+    summary = summarize_events(events, settings)
+    return events, settings, summary
+
+
+def _summary_quality(summary):
+    totals = summary["totals"]
+    return {"events": totals["events"], "requests": totals["requests"],
+            "unpriced_events": totals["unpriced_events"], "estimated_events": totals["estimated_events"],
+            "warnings": summary["warnings"]}
+
+
+def get_tts_usage_summary(*, start_utc: datetime, end_utc: datetime, tag: str | None = None, user_id: int | None = None) -> dict:
+    events, settings, summary = _product_usage_summary(start_utc=start_utc, end_utc=end_utc, product="tts", tag=tag, user_id=user_id)
+    chars = sum(float(event.units or 0) for event in events if event.unit_type in {"tts_chars", "characters"})
     chars_per_min = _tts_chars_per_min()
-    minutes_est = chars / chars_per_min if chars_per_min else 0.0
-    cost_est, rate, source = _estimate_tts_cost(chars)
-    cost_final = cost_sum if cost_sum else cost_est
-    return {
-        "events": events,
-        "chars": round(chars, 2),
-        "minutes_est": round(minutes_est, 2),
-        "cost_est_gbp": round(cost_final, 4),
-        "rate_gbp_per_1m_chars": rate,
-        "rate_source": source,
-        "chars_per_min": chars_per_min,
-        "tag": tag,
-    }
+    rate, _ = _tts_rate_gbp_per_1m_chars()
+    return {**_summary_quality(summary), "chars": round(chars, 2),
+            "minutes_est": round(chars / chars_per_min, 2) if chars_per_min else 0.0,
+            "cost_est_gbp": summary["totals"]["cost_est_gbp"],
+            "rate_gbp_per_1m_chars": rate,
+            "rate_source": summary["totals"]["rate_source"], "tag": tag}
 
 
-def get_llm_usage_summary(
-    *,
-    start_utc: datetime,
-    end_utc: datetime,
-    tag: str | None = None,
-    user_id: int | None = None,
-) -> dict:
-    ensure_usage_schema()
-    with SessionLocal() as s:
-        filters = [
-            UsageEvent.created_at >= start_utc,
-            UsageEvent.created_at < end_utc,
-            UsageEvent.product == "llm",
-        ]
-        if tag:
-            filters.append(UsageEvent.tag == tag)
-        if user_id:
-            filters.append(UsageEvent.user_id == user_id)
-
-        q = s.query(
-            func.sum(case((UsageEvent.unit_type == "tokens_in", UsageEvent.units), else_=0.0)).label("tokens_in"),
-            func.sum(case((UsageEvent.unit_type == "tokens_out", UsageEvent.units), else_=0.0)).label("tokens_out"),
-            func.sum(UsageEvent.cost_estimate).label("cost_sum"),
-        ).filter(*filters)
-        row = q.one_or_none()
-
-        grouped = (
-            s.query(
-                UsageEvent.model.label("model"),
-                func.sum(case((UsageEvent.unit_type == "tokens_in", UsageEvent.units), else_=0.0)).label("tokens_in"),
-                func.sum(case((UsageEvent.unit_type == "tokens_out", UsageEvent.units), else_=0.0)).label("tokens_out"),
-            )
-            .filter(*filters)
-        )
-        grouped_rows = grouped.group_by(UsageEvent.model).all()
-
-    tokens_in = int(row.tokens_in or 0) if row else 0
-    tokens_out = int(row.tokens_out or 0) if row else 0
-    cost_sum = float(row.cost_sum or 0.0) if row else 0.0
-    rate_settings = get_usage_settings()
-    non_empty_models = []
-    fallback_cost = 0.0
-    for group in grouped_rows:
-        model_name = (group.model or "").strip() or None
-        group_in = int(group.tokens_in or 0)
-        group_out = int(group.tokens_out or 0)
-        if group_in or group_out:
-            non_empty_models.append(model_name or "")
-        group_cost, _, _, _ = estimate_llm_cost(group_in, group_out, model=model_name, settings=rate_settings)
-        fallback_cost += group_cost
-    if len(set(non_empty_models)) == 1 and non_empty_models:
-        _, rate_in, rate_out, source = estimate_llm_cost(
-            0,
-            0,
-            model=non_empty_models[0] or None,
-            settings=rate_settings,
-        )
-    elif len(set(non_empty_models)) > 1:
-        rate_in, rate_out, source = None, None, "mixed_model"
+def get_llm_usage_summary(*, start_utc: datetime, end_utc: datetime, tag: str | None = None, user_id: int | None = None) -> dict:
+    events, settings, summary = _product_usage_summary(start_utc=start_utc, end_utc=end_utc, product="llm", tag=tag, user_id=user_id)
+    tokens_in = sum(float(event.units or 0) for event in events if event.unit_type == "tokens_in")
+    tokens_out = sum(float(event.units or 0) for event in events if event.unit_type == "tokens_out")
+    models = {event.model for event in events}
+    if len(models) == 1:
+        rate_in, rate_out, _, _ = resolve_llm_rates(model=next(iter(models)), settings=settings)
     else:
-        _, rate_in, rate_out, source = estimate_llm_cost(0, 0, settings=rate_settings)
-    cost_est = fallback_cost
-    cost_final = cost_sum if cost_sum else cost_est
-    return {
-        "tokens_in": tokens_in,
-        "tokens_out": tokens_out,
-        "cost_est_gbp": round(cost_final, 4),
-        "rate_gbp_per_1m_input_tokens": rate_in,
-        "rate_gbp_per_1m_output_tokens": rate_out,
-        "rate_source": source,
-        "tag": tag,
-    }
+        rate_in, rate_out = None, None
+    return {**_summary_quality(summary), "tokens_in": int(tokens_in), "tokens_out": int(tokens_out),
+            "cost_est_gbp": summary["totals"]["cost_est_gbp"],
+            "rate_gbp_per_1m_input_tokens": rate_in, "rate_gbp_per_1m_output_tokens": rate_out,
+            "rate_source": summary["totals"]["rate_source"], "tag": tag}
 
 
-def get_whatsapp_usage_summary(
-    *,
-    start_utc: datetime,
-    end_utc: datetime,
-    tag: str | None = None,
-    user_id: int | None = None,
-) -> dict:
-    ensure_usage_schema()
-    with SessionLocal() as s:
-        q = s.query(
-            func.sum(UsageEvent.units).label("messages"),
-            func.sum(UsageEvent.cost_estimate).label("cost_sum"),
-        ).filter(
-            UsageEvent.created_at >= start_utc,
-            UsageEvent.created_at < end_utc,
-            UsageEvent.product == "whatsapp",
-        )
-        if tag:
-            q = q.filter(UsageEvent.tag == tag)
-        if user_id:
-            q = q.filter(UsageEvent.user_id == user_id)
-        row = q.one_or_none()
-
-    messages = float(row.messages or 0.0) if row else 0.0
-    cost_sum = float(row.cost_sum or 0.0) if row else 0.0
-    cost_est, rate, source = estimate_whatsapp_cost("message_text", units=messages or 0.0)
-    cost_final = cost_sum if cost_sum else cost_est
-    return {
-        "messages": int(messages),
-        "cost_est_gbp": round(cost_final, 4),
-        "rate_gbp_per_message": rate,
-        "rate_source": source,
-        "tag": tag,
-    }
+def get_whatsapp_usage_summary(*, start_utc: datetime, end_utc: datetime, tag: str | None = None, user_id: int | None = None) -> dict:
+    events = _read_usage_events(start_utc=start_utc, end_utc=end_utc, products=("whatsapp",), tag=tag, user_id=user_id)
+    cost = 0.0
+    estimated = 0
+    for event in events:
+        stored = number(event.cost_estimate)
+        if stored is not None and str(event.currency or "GBP").upper() == "GBP":
+            cost += stored
+        else:
+            estimate, _, _ = estimate_whatsapp_cost(event.unit_type, float(event.units or 0))
+            cost += estimate
+            estimated += 1
+    _, rate, source = estimate_whatsapp_cost("message_text", units=0)
+    return {"messages": int(sum(float(event.units or 0) for event in events)),
+            "cost_est_gbp": round(cost, 8), "rate_gbp_per_message": rate,
+            "rate_source": source, "tag": tag, "events": len(events),
+            "estimated_events": estimated, "unpriced_events": 0}
 
 
-def get_avatar_usage_summary(
-    *,
-    start_utc: datetime,
-    end_utc: datetime,
-    tag: str | None = None,
-    user_id: int | None = None,
-) -> dict:
-    ensure_usage_schema()
-    with SessionLocal() as s:
-        q = s.query(
-            func.count(UsageEvent.id).label("events"),
-            func.sum(
-                case(
-                    (UsageEvent.unit_type == "avatar_seconds", UsageEvent.units),
-                    else_=0.0,
-                )
-            ).label("seconds_sum"),
-            func.sum(
-                case(
-                    (UsageEvent.unit_type == "avatar_seconds", UsageEvent.cost_estimate),
-                    else_=0.0,
-                )
-            ).label("cost_sum"),
-        ).filter(
-            UsageEvent.created_at >= start_utc,
-            UsageEvent.created_at < end_utc,
-            UsageEvent.product == "avatar",
-        )
-        if tag:
-            q = q.filter(UsageEvent.tag == tag)
-        if user_id:
-            q = q.filter(UsageEvent.user_id == user_id)
-        row = q.one_or_none()
-
-    events = int(row.events or 0) if row else 0
-    seconds_sum = float(row.seconds_sum or 0.0) if row else 0.0
-    minutes_est = seconds_sum / 60.0 if seconds_sum else 0.0
-    cost_sum = float(row.cost_sum or 0.0) if row else 0.0
-    rate, source = _avatar_rate_gbp_per_minute()
-    chars_per_min = _avatar_chars_per_min()
-    cost_est = minutes_est * rate if minutes_est and rate else 0.0
-    cost_final = cost_sum if cost_sum else cost_est
-    return {
-        "events": events,
-        "seconds_est": round(seconds_sum, 2),
-        "minutes_est": round(minutes_est, 2),
-        "cost_est_gbp": round(cost_final, 4),
-        "rate_gbp_per_minute": rate,
-        "rate_source": source,
-        "chars_per_min": chars_per_min,
-        "tag": tag,
-    }
+def get_avatar_usage_summary(*, start_utc: datetime, end_utc: datetime, tag: str | None = None, user_id: int | None = None) -> dict:
+    events, settings, summary = _product_usage_summary(start_utc=start_utc, end_utc=end_utc, product="avatar", tag=tag, user_id=user_id)
+    seconds = sum(float(event.units or 0) for event in events if event.unit_type == "avatar_seconds")
+    rate, _ = _avatar_rate_gbp_per_minute()
+    return {**_summary_quality(summary), "seconds_est": round(seconds, 2), "minutes_est": round(seconds / 60.0, 2),
+            "cost_est_gbp": summary["totals"]["cost_est_gbp"], "rate_gbp_per_minute": rate,
+            "rate_source": summary["totals"]["rate_source"], "chars_per_min": _avatar_chars_per_min(), "tag": tag}
 
 
 def get_avatar_usage_rows(
@@ -1082,6 +967,7 @@ def get_usage_settings() -> dict:
             "llm_gbp_per_1m_input_tokens": None,
             "llm_gbp_per_1m_output_tokens": None,
             "llm_model_rates": None,
+            "stt_gbp_per_hour": None,
             "wa_gbp_per_message": None,
             "wa_gbp_per_media_message": None,
             "wa_gbp_per_template_message": None,
@@ -1096,6 +982,7 @@ def get_usage_settings() -> dict:
         "llm_gbp_per_1m_input_tokens": row.llm_gbp_per_1m_input_tokens,
         "llm_gbp_per_1m_output_tokens": row.llm_gbp_per_1m_output_tokens,
         "llm_model_rates": model_rates or None,
+        "stt_gbp_per_hour": number(meta.get("stt_gbp_per_hour"), positive=True),
         "wa_gbp_per_message": row.wa_gbp_per_message,
         "wa_gbp_per_media_message": row.wa_gbp_per_media_message,
         "wa_gbp_per_template_message": row.wa_gbp_per_template_message,
@@ -1143,7 +1030,7 @@ def save_usage_settings(payload: dict) -> dict:
             else:
                 next_meta.pop("llm_model_rates", None)
 
-        for meta_key in ("avatar_gbp_per_minute", "avatar_chars_per_min"):
+        for meta_key in ("avatar_gbp_per_minute", "avatar_chars_per_min", "stt_gbp_per_hour"):
             if meta_key not in payload:
                 continue
             meta_value = _to_float(payload.get(meta_key))
@@ -1152,7 +1039,7 @@ def save_usage_settings(payload: dict) -> dict:
             else:
                 next_meta[meta_key] = float(meta_value)
 
-        if incoming_meta is not None or "llm_model_rates" in payload or "avatar_gbp_per_minute" in payload or "avatar_chars_per_min" in payload:
+        if incoming_meta is not None or "llm_model_rates" in payload or "avatar_gbp_per_minute" in payload or "avatar_chars_per_min" in payload or "stt_gbp_per_hour" in payload:
             row.meta = next_meta or None
         s.add(row)
         s.commit()

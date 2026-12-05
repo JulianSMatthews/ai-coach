@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
+import { beginSpeechUsage } from "@/lib/speechUsage";
 import type { SpeechRecognizer } from "microsoft-cognitiveservices-speech-sdk";
 
 type Resources = {
@@ -10,6 +11,7 @@ type Resources = {
   stream?: MediaStream;
   requestingMicrophone?: boolean;
   cancel?: () => void;
+  finishUsage?: () => void;
 };
 class DictationUnavailableError extends Error {}
 
@@ -29,6 +31,7 @@ export function useInsightDictation(userId: string, onResult: (text: string) => 
     current.controller?.abort();
     current.cancel?.();
     current.stream?.getTracks().forEach((track) => track.stop());
+    current.finishUsage?.();
     try { current.recognizer?.close(); } catch { /* Recognition may already be closed. */ }
   }, []);
 
@@ -94,6 +97,7 @@ export function useInsightDictation(userId: string, onResult: (text: string) => 
       config.setProperty(sdk.PropertyId.SpeechServiceConnection_InitialSilenceTimeoutMs, "15000");
       const recognizer = new sdk.SpeechRecognizer(config, sdk.AudioConfig.fromStreamInput(stream));
       resources.current.recognizer = recognizer;
+      resources.current.finishUsage = beginSpeechUsage(userId, "insight_dictation", credentials.region);
       recognizer.recognizing = (_sender, event) => { if (active()) setTranscript(event.result.text); };
       setStatus("listening");
       const text = await new Promise<string>((resolve, reject) => {

@@ -1,5 +1,7 @@
 "use client";
 
+import { beginSpeechUsage } from "@/lib/speechUsage";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import type { SpeechRecognizer, SpeechSynthesizer } from "microsoft-cognitiveservices-speech-sdk";
@@ -30,6 +32,7 @@ export function useCheckinVoice(userId: string, exchange: (text: string) => Prom
     source?: AudioBufferSourceNode;
     cancel?: () => void;
     requestingMicrophone?: boolean;
+    finishUsage?: () => void;
     audioSession?: BrowserAudioSession;
     previousAudioType?: string;
   }>({});
@@ -40,6 +43,7 @@ export function useCheckinVoice(userId: string, exchange: (text: string) => Prom
     resources.current = {};
     current.cancel?.();
     current.stream?.getTracks().forEach((track) => track.stop());
+    current.finishUsage?.();
     try { current.recognizer?.close(); } catch { /* Already closed. */ }
     try { current.synthesizer?.close(); } catch { /* Already closed. */ }
     try { current.source?.stop(); } catch { /* Already ended. */ }
@@ -200,6 +204,7 @@ export function useCheckinVoice(userId: string, exchange: (text: string) => Prom
           resources.current.stream = stream;
           const recognizer = new sdk.SpeechRecognizer(recognitionConfig, sdk.AudioConfig.fromStreamInput(stream));
           resources.current.recognizer = recognizer;
+          resources.current.finishUsage = beginSpeechUsage(userId, "recovery_checkin", credentials?.region);
           recognizer.recognizing = (_sender, event) => { if (active()) setTranscript(event.result.text); };
           setStatus("listening");
           next = await operation<string>((resolve, reject) => {
@@ -211,6 +216,8 @@ export function useCheckinVoice(userId: string, exchange: (text: string) => Prom
           });
           assertActive();
           stream.getTracks().forEach((track) => track.stop());
+          resources.current.finishUsage?.();
+          resources.current.finishUsage = undefined;
           recognizer.close();
           resources.current.stream = undefined;
           resources.current.recognizer = undefined;

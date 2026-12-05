@@ -7,14 +7,13 @@ import re
 from typing import Any
 
 import requests
+from .ai_pricing import OPENAI_MODEL_PRICES_USD, PRICE_CHECKED_AT, model_key, usd_to_gbp
 
 DEFAULT_OPENAI_PRICING: dict[str, dict[str, float | None]] = {
-    "gpt-5.2": {"input": 1.75, "cached": 0.175, "output": 14.0},
-    "gpt-5.2-pro": {"input": 21.0, "cached": None, "output": 168.0},
-    "gpt-5.1": {"input": 1.25, "cached": 0.125, "output": 10.0},
-    "gpt-5.1-chat-latest": {"input": 1.25, "cached": 0.125, "output": 10.0},
-    "gpt-5-mini": {"input": 0.25, "cached": 0.025, "output": 2.0},
+    model: {direction: rates.get(direction) for direction in ("input", "cached", "output")}
+    for model, rates in OPENAI_MODEL_PRICES_USD.items() if "output" in rates
 }
+DEFAULT_OPENAI_PRICING["gpt-5.1-chat-latest"] = dict(DEFAULT_OPENAI_PRICING["gpt-5.1"])
 
 DEFAULT_OPENAI_FALLBACK_MODEL = "gpt-5.1"
 
@@ -31,13 +30,7 @@ def _pricing_debug() -> bool:
 
 
 def _usd_to_gbp() -> tuple[float, str]:
-    raw = (os.getenv("USAGE_USD_TO_GBP") or os.getenv("USD_TO_GBP") or "").strip()
-    if raw:
-        try:
-            return float(raw), "env"
-        except Exception:
-            return 0.8, "default"
-    return 0.8, "default"
+    return usd_to_gbp()
 
 
 def _convert_usd_to_gbp(value_usd: float) -> float:
@@ -80,9 +73,11 @@ def _default_openai_pricing(model: str | None) -> dict[str, float | None] | None
 
 
 def _fallback_openai_model(model: str | None) -> str | None:
+    model = model_key(model)
     if model and model in DEFAULT_OPENAI_PRICING:
         return model
-    if DEFAULT_OPENAI_FALLBACK_MODEL in DEFAULT_OPENAI_PRICING:
+    # An unknown model must not inherit an unrelated cheaper model's price.
+    if not model and DEFAULT_OPENAI_FALLBACK_MODEL in DEFAULT_OPENAI_PRICING:
         return DEFAULT_OPENAI_FALLBACK_MODEL
     return None
 
@@ -92,7 +87,7 @@ def fetch_openai_pricing(model_name: str | None = None) -> dict[str, Any]:
     Best-effort fetch for OpenAI pricing from the public pricing page.
     Returns input/output USD per 1M tokens if found.
     """
-    url = "https://platform.openai.com/pricing"
+    url = "https://developers.openai.com/api/docs/pricing"
     debug = _pricing_debug()
     model = _normalize_openai_model_name(model_name or "")
     raw = _fetch_text(url)
@@ -111,10 +106,11 @@ def fetch_openai_pricing(model_name: str | None = None) -> dict[str, Any]:
                 "input_per_1m_usd": fallback["input"],
                 "output_per_1m_usd": fallback["output"],
                 "cached_per_1m_usd": fallback["cached"],
-                "source": "default_pricing_table",
+                "source": f"official_fallback_{PRICE_CHECKED_AT}",
+                "price_checked_at": PRICE_CHECKED_AT,
             }
         if not model:
-            return {"ok": True, "prices": DEFAULT_OPENAI_PRICING, "model": None, "source": "default_pricing_table"}
+            return {"ok": True, "prices": DEFAULT_OPENAI_PRICING, "model": None, "source": f"official_fallback_{PRICE_CHECKED_AT}"}
         return {"ok": False, "error": "openai_pricing_fetch_failed"}
     text = _strip_html(raw)
     # Parse table rows like: gpt-4o-mini  | $0.15  | $0.075  | $0.60
@@ -152,14 +148,15 @@ def fetch_openai_pricing(model_name: str | None = None) -> dict[str, Any]:
                 "input_per_1m_usd": fallback["input"],
                 "output_per_1m_usd": fallback["output"],
                 "cached_per_1m_usd": fallback["cached"],
-                "source": "default_pricing_table",
+                "source": f"official_fallback_{PRICE_CHECKED_AT}",
+                "price_checked_at": PRICE_CHECKED_AT,
             }
     if not match and not model:
         return {
             "ok": True,
             "prices": price_map or DEFAULT_OPENAI_PRICING,
             "model": None,
-            "source": url if price_map else "default_pricing_table",
+            "source": url if price_map else f"official_fallback_{PRICE_CHECKED_AT}",
         }
     if not match:
         return {"ok": False, "error": "model_not_found", "model": model, "prices": price_map}
@@ -497,11 +494,13 @@ def fetch_provider_rates(model_names: list[str] | None = None) -> dict[str, Any]
             "detail": avatar_detail or {},
         }
 
-    # LLM (restricted to core models only for now)
+    # Include actual requested/configured models; do not silently omit overrides.
     baseline_models = ["gpt-5-mini", "gpt-5.1"]
     primary_model_env, model_source = _default_llm_model_from_env()
     discovered_models = _normalize_model_candidates(model_names)
-    requested_models = [m for m in discovered_models if m in baseline_models]
+    requested_models = list(discovered_models)
+    if primary_model_env not in requested_models:
+        requested_models.append(primary_model_env)
     for model_name in baseline_models:
         if model_name not in requested_models:
             requested_models.append(model_name)
@@ -524,6 +523,9 @@ def fetch_provider_rates(model_names: list[str] | None = None) -> dict[str, Any]
                     model_entry["input"] = _convert_usd_to_gbp(float(input_usd))
                 if output_usd is not None:
                     model_entry["output"] = _convert_usd_to_gbp(float(output_usd))
+                cached_usd = openai.get("cached_per_1m_usd")
+                if cached_usd is not None:
+                    model_entry["cached"] = _convert_usd_to_gbp(float(cached_usd))
                 if model_entry:
                     model_rates[pricing_model] = model_entry
                 # Keep requested-model alias so runtime model names can match directly.

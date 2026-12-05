@@ -44,7 +44,8 @@ from .job_queue import enqueue_job, should_use_worker, ensure_prompt_settings_sc
 from .models import OKRKeyResult, OKRObjective, OKRKrHabitStep, PromptTemplate, PromptSettings
 from . import llm as shared_llm
 from .models import LLMPromptLog, UsageEvent
-from .usage import log_usage_event, estimate_tokens, estimate_llm_cost
+from .usage import estimate_tokens
+from .ai_usage import record_llm_response
 
 PROMPT_STATE_ALIASES = {"production": "live", "stage": "beta"}
 PROMPT_STATE_ORDER = ["live", "beta", "develop"]
@@ -2473,9 +2474,15 @@ def run_llm_prompt(
             t0 = time.perf_counter()
             resp = client.invoke(prompt)
             duration = time.perf_counter() - t0
+            usage_request_id = record_llm_response(
+                resp, user_id=user_id, model=model_name, touchpoint=touchpoint or "unknown",
+                prompt_text=prompt, duration_ms=int(duration * 1000),
+                tag=_usage_tag_for_touchpoint(touchpoint),
+            )
+            context_meta = {**(context_meta or {}), "ai_usage_request_id": usage_request_id}
             content = _coerce_llm_content(getattr(resp, "content", None)).strip()
         except Exception as e:
-            print(f"[prompts] LLM invoke failed for touchpoint={touchpoint}: {e}")
+            print(f"[prompts] LLM invoke failed for touchpoint={touchpoint}: error_type={type(e).__name__}")
             content = ""
     else:
         print(f"[prompts] LLM client missing; skipping invoke for touchpoint={touchpoint}")
@@ -2497,6 +2504,7 @@ def run_llm_prompt(
             prompt_blocks=prompt_blocks,
             block_order=block_order,
             duration_ms=int(duration * 1000) if duration is not None else None,
+            meter_usage=False,
         )
     elif should_log and not touchpoint:
         print(f"[prompts] logging skipped: touchpoint not provided for user_id={user_id}")
@@ -2649,11 +2657,23 @@ def log_llm_prompt(
     task_label: Optional[str] = None,
     prompt_blocks: Optional[Dict[str, str]] = None,
     block_order: Optional[List[str]] = None,
+    usage_response: Any = None,
+    meter_usage: bool = True,
 ) -> None:
     """
     Persist the prompt sent to the LLM (optional response preview) with structured blocks.
-    Enable by calling explicitly where needed; kept separate from run_llm_prompt for control.
+    Meter legacy direct callers before persisting content. Callers that already
+    recorded the response must set meter_usage=False to avoid duplicate usage.
     """
+    if model is None:
+        model = shared_llm.resolve_model_name_for_touchpoint(touchpoint=touchpoint)
+    if meter_usage:
+        usage_request_id = record_llm_response(
+            usage_response, user_id=user_id, model=model, touchpoint=touchpoint,
+            prompt_text=prompt_text, response_text=response_preview,
+            duration_ms=duration_ms, tag=_usage_tag_for_touchpoint(touchpoint),
+        )
+        context_meta = {**(context_meta or {}), "ai_usage_request_id": usage_request_id}
     if _should_async_log(touchpoint):
         threading.Thread(
             target=_log_llm_prompt_sync,
@@ -2864,60 +2884,6 @@ def _log_llm_prompt_sync(
             s.commit()
             if debug_log:
                 print(f"[prompts][debug] commit done touchpoint={touchpoint} user_id={user_id} id={prompt_log_id}")
-
-            try:
-                tag = _usage_tag_for_touchpoint(touchpoint)
-                tokens_in = estimate_tokens(final_prompt)
-                tokens_out = estimate_tokens(response_preview or "")
-                _, rate_in, rate_out, rate_source = estimate_llm_cost(tokens_in, tokens_out, model=model)
-                request_id = str(prompt_log_id) if prompt_log_id else None
-                meta = {
-                    "prompt_log_id": prompt_log_id,
-                    "touchpoint": touchpoint,
-                    "prompt_variant": prompt_variant,
-                    "rate_source": rate_source,
-                    "rate_in": rate_in,
-                    "rate_out": rate_out,
-                }
-                if tokens_in:
-                    log_usage_event(
-                        user_id=user_id,
-                        provider=(os.getenv("LLM_PROVIDER") or "openai").strip() or "openai",
-                        product="llm",
-                        model=model,
-                        units=float(tokens_in),
-                        unit_type="tokens_in",
-                        cost_estimate=(tokens_in / 1_000_000.0) * rate_in if rate_in else None,
-                        request_id=request_id,
-                        tag=tag,
-                        meta=meta,
-                        session=s,
-                        commit=False,
-                        ensure=False,
-                    )
-                if tokens_out:
-                    log_usage_event(
-                        user_id=user_id,
-                        provider=(os.getenv("LLM_PROVIDER") or "openai").strip() or "openai",
-                        product="llm",
-                        model=model,
-                        units=float(tokens_out),
-                        unit_type="tokens_out",
-                        cost_estimate=(tokens_out / 1_000_000.0) * rate_out if rate_out else None,
-                        request_id=request_id,
-                        tag=tag,
-                        meta=meta,
-                        session=s,
-                        commit=False,
-                        ensure=False,
-                    )
-                s.commit()
-            except Exception as e:
-                try:
-                    s.rollback()
-                except Exception:
-                    pass
-                print(f"[usage] llm log failed: {e}")
 
             if debug:
                 try:

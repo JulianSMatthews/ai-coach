@@ -148,3 +148,35 @@ test('missing server configuration fails closed without upstream calls', async (
     assert.equal(h.calls.length, 0);
   }
 });
+
+test('AI cost reporting verifies the current administrator and sends only a supported reporting window', async () => {
+  for (const days of [undefined, 7, 30, 365]) {
+    const h = load({ fetcher: async (url, options) => {
+      if (url.endsWith('/auth/me')) return Response.json({ user: { id: 77 } });
+      assert.equal(url, `https://api.test/admin/usage/ai-costs?days=${days === 30 ? 30 : 7}`);
+      assert.equal(options.headers.get('X-Admin-User-Id'), '77');
+      assert.equal(options.headers.get('X-Admin-Token'), 'server-admin-token');
+      assert.equal(options.cache, 'no-store');
+      assert.equal(options.method, undefined, 'The cost report cannot mutate usage or pricing');
+      return Response.json({ currency: 'GBP', totals: { cost_est_gbp: null, unpriced_events: 1 } });
+    } });
+    const report = await h.api.getAdminAICosts(days);
+    assert.equal(report.totals.cost_est_gbp, null, 'Unknown prices survive the API boundary');
+    assert.equal(h.calls.length, 2);
+  }
+});
+
+test('AI cost reporting is unavailable without a session or when backend admin authorization fails', async () => {
+  const anonymous = load({ session: null });
+  await assert.rejects(anonymous.api.getAdminAICosts(), /Sign in/);
+  assert.equal(anonymous.calls.length, 0);
+  for (const status of [401, 403]) {
+    const h = load({ fetcher: async url => url.endsWith('/auth/me') ? Response.json({ user: { id: 12 } })
+      : new Response('private role or account details', { status }) });
+    await assert.rejects(h.api.getAdminAICosts(30), error => {
+      assert.match(error.message, /Admin access denied|session could not be verified/);
+      assert.doesNotMatch(error.message, /private|account details/);
+      return true;
+    });
+  }
+});

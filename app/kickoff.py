@@ -522,6 +522,11 @@ def _support_conversation(
     if client:
         try:
             resp = client.invoke(prompt)
+            from .ai_usage import record_llm_response
+
+            record_llm_response(resp, user_id=getattr(user, "id", None),
+                                model=shared_llm.default_model, touchpoint="kickoff_support",
+                                prompt_text=prompt)
             candidate = (getattr(resp, "content", None) or "").strip()
             if candidate:
                 text = "(i) " + candidate

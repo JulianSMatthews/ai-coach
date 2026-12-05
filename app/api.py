@@ -8081,6 +8081,20 @@ def api_user_pillar_checkin_voice_session(user_id: int, request: Request):
         raise HTTPException(status_code=503, detail="Voice is unavailable right now. Please try again or use text.") from exc
 
 
+@api_v1.post("/users/{user_id}/voice-usage")
+def api_user_voice_usage(user_id: int, request: Request, body: dict[str, Any] = Body(...)):
+    from .speech_usage import record_browser_speech_usage
+
+    _resolve_user_access(request=request, user_id=user_id, x_admin_token=None, x_admin_user_id=None)
+    if _is_readonly_admin_preview_request(request):
+        raise HTTPException(status_code=403, detail="Admin app preview is read-only")
+    try:
+        recorded = record_browser_speech_usage(user_id, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"recorded": recorded}, headers={"Cache-Control": "private, no-store"})
+
+
 @api_v1.post("/users/{user_id}/pillar-checkin")
 def api_user_pillar_checkin_message(
     user_id: int,
@@ -14937,6 +14951,8 @@ def _build_prompt_cost_rows(
     tag: str | None = None,
     fetch_limit: int | None = None,
 ):
+    from .usage import price_usage_event
+
     def _prompt_id_from_event(evt: UsageEvent) -> int | None:
         raw = evt.request_id
         meta = evt.meta
@@ -14985,6 +15001,14 @@ def _build_prompt_cost_rows(
             prompt_rows = s.query(LLMPromptLog).filter(LLMPromptLog.id.in_(prompt_ids_from_events)).all()
             prompt_map = {p.id: p for p in prompt_rows}
 
+        provider_request_ids = [str(evt.request_id) for evt in events
+                                if evt.request_id and not str(evt.request_id).isdigit()]
+        if provider_request_ids:
+            linked_prompts = s.query(LLMPromptLog).filter(
+                LLMPromptLog.context_meta["ai_usage_request_id"].as_string().in_(provider_request_ids)
+            ).all()
+            prompt_map.update({p.id: p for p in linked_prompts})
+
         if not tag:
             prompt_rows = (
                 s.query(LLMPromptLog)
@@ -14999,6 +15023,19 @@ def _build_prompt_cost_rows(
                 ]
             for prompt in prompt_rows:
                 prompt_map.setdefault(prompt.id, prompt)
+
+    # New provider request IDs correlate through prompt metadata; historical
+    # numeric request IDs continue to point directly at the prompt log row.
+    request_to_prompt = {
+        str(_meta_to_dict(prompt.context_meta).get("ai_usage_request_id")): pid
+        for pid, prompt in prompt_map.items()
+        if _meta_to_dict(prompt.context_meta).get("ai_usage_request_id")
+    }
+    paired_events = {evt.id for evt, _pid in event_pairs}
+    for evt in events:
+        pid = request_to_prompt.get(str(evt.request_id))
+        if pid is not None and evt.id not in paired_events:
+            event_pairs.append((evt, pid))
 
     allowed_prompt_ids: set[int] | None = None
     if user_id is not None:
@@ -15036,6 +15073,8 @@ def _build_prompt_cost_rows(
             "rate_out": None,
             "rate_source": None,
             "cost_est_gbp": 0.0,
+            "has_usage_events": False,
+            "unpriced_events": 0,
             "match_user": True if user_id is None else (resolved_user_id == user_id),
         }
 
@@ -15048,12 +15087,17 @@ def _build_prompt_cost_rows(
         if user_id is not None and evt.user_id == user_id:
             entry["match_user"] = True
         units = float(evt.units or 0.0)
+        entry["has_usage_events"] = True
         if evt.unit_type == "tokens_in":
             entry["tokens_in"] += units
         elif evt.unit_type == "tokens_out":
             entry["tokens_out"] += units
-        if evt.cost_estimate is not None:
-            entry["cost_est_gbp"] += float(evt.cost_estimate)
+        event_cost, event_rate_source, _estimated, _warnings = price_usage_event(evt, llm_settings)
+        if event_cost is not None:
+            entry["cost_est_gbp"] += event_cost
+        else:
+            entry["unpriced_events"] += 1
+        entry["rate_source"] = event_rate_source
         meta = _meta_to_dict(evt.meta)
         if meta:
             if entry.get("rate_in") is None and meta.get("rate_in") is not None:
@@ -15096,7 +15140,7 @@ def _build_prompt_cost_rows(
             entry["tokens_out"] = float(estimate_tokens(entry.get("response_text_full")))
         calc_cost = (entry["tokens_in"] / 1_000_000.0) * rate_in + (entry["tokens_out"] / 1_000_000.0) * rate_out
         logged_cost = float(entry.get("cost_est_gbp") or 0.0)
-        cost_est = calc_cost if calc_cost else logged_cost
+        cost_est = logged_cost if entry["has_usage_events"] else calc_cost
         rate_source = fallback_source or default_rate_source
         entry["rate_in"] = rate_in or None
         entry["rate_out"] = rate_out or None
@@ -15107,6 +15151,10 @@ def _build_prompt_cost_rows(
             f"({entry['tokens_in']:.0f}/1M * £{rate_in:.6f}) + "
             f"({entry['tokens_out']:.0f}/1M * £{rate_out:.6f}) = £{entry['calc_cost_gbp']:.6f}"
         )
+        if entry["has_usage_events"]:
+            entry["working"] = "Recorded request usage, priced per event; stored historical costs are preserved."
+        entry["pricing_complete"] = entry["unpriced_events"] == 0
+        entry.pop("has_usage_events", None)
         entry.pop("prompt_text_full", None)
         entry.pop("response_text_full", None)
         entry.pop("match_user", None)
@@ -15121,6 +15169,34 @@ def _build_prompt_cost_rows(
         "tokens_out": total_tokens_out,
         "cost_est_gbp": total_cost,
     }
+
+
+@admin.get("/usage/ai-costs")
+def admin_ai_usage_costs(
+    days: int | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    user_id: int | None = None,
+    admin_user: User = Depends(_require_admin),
+):
+    from .usage import get_ai_usage_summary
+
+    if user_id:
+        with SessionLocal() as session:
+            target_user = session.get(User, user_id)
+            if not target_user:
+                raise HTTPException(status_code=404, detail="user not found")
+            if not _is_global_admin(admin_user):
+                _ensure_club_scope(admin_user, target_user)
+    start_utc, end_utc, _ = _resolve_admin_time_window(
+        days=days, start=start, end=end, default_days=7, max_days=365,
+    )
+    # Club administrators may only view usage belonging to their own members.
+    result = get_ai_usage_summary(start_utc=start_utc, end_utc=end_utc, user_id=user_id,
+                                  club_id=None if _is_global_admin(admin_user) else getattr(admin_user, "club_id", None))
+    return JSONResponse({"as_of_uk": datetime.now(UK_TZ).isoformat(),
+                         "window": {"start_utc": start_utc.isoformat(), "end_utc": end_utc.isoformat()}, **result},
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @admin.get("/usage/summary")
@@ -15150,49 +15226,14 @@ def admin_usage_summary(
         max_days=365,
     )
 
-    def _llm_summary_for_user() -> dict:
-        rates = get_usage_settings()
-        rate_in, rate_out, rate_source, _ = resolve_llm_rates(settings=rates)
-        _rows_all, totals = _build_prompt_cost_rows(
-            start_utc=start_utc,
-            end_utc=end_utc,
-            user_id=user_id,
-            limit_val=200,
-            default_rate_in=rate_in,
-            default_rate_out=rate_out,
-            default_rate_source=rate_source,
-            llm_settings=rates,
-            tag=tag,
-            fetch_limit=5000,
-        )
-        tokens_in = totals.get("tokens_in") or 0.0
-        tokens_out = totals.get("tokens_out") or 0.0
-        cost_final = totals.get("cost_est_gbp") or 0.0
-        return {
-            "tokens_in": int(tokens_in or 0.0),
-            "tokens_out": int(tokens_out or 0.0),
-            "cost_est_gbp": round(cost_final, 4),
-            "rate_gbp_per_1m_input_tokens": rate_in,
-            "rate_gbp_per_1m_output_tokens": rate_out,
-            "rate_source": rate_source,
-            "tag": tag,
-        }
-
     total_tts = get_tts_usage_summary(
         start_utc=start_utc,
         end_utc=end_utc,
         tag=tag,
         user_id=user_id,
     )
-    llm_total = (
-        _llm_summary_for_user()
-        if user_id
-        else get_llm_usage_summary(
-            start_utc=start_utc,
-            end_utc=end_utc,
-            tag=tag,
-            user_id=user_id,
-        )
+    llm_total = get_llm_usage_summary(
+        start_utc=start_utc, end_utc=end_utc, tag=tag, user_id=user_id,
     )
     whatsapp_total = get_whatsapp_usage_summary(
         start_utc=start_utc,
@@ -18819,6 +18860,10 @@ def _build_prompt_test_payload(
             )
             resp = client.invoke(assembly.text)
             duration_ms = int((time.perf_counter() - t0) * 1000)
+            from .ai_usage import record_llm_response
+            record_llm_response(resp, user_id=user_id_int, model=resolved_model,
+                                touchpoint=f"admin_test:{touchpoint}", prompt_text=assembly.text,
+                                duration_ms=duration_ms)
             content = (getattr(resp, "content", "") or "").strip()
             return {
                 "model": resolved_model,
@@ -19130,6 +19175,9 @@ def _build_content_prompt_payload(
             )
             resp = client.invoke(text)
             duration_ms = int((time.perf_counter() - t0) * 1000)
+            from .ai_usage import record_llm_response
+            record_llm_response(resp, model=resolved_model, touchpoint=f"admin_content:{template.template_key}",
+                                prompt_text=text, duration_ms=duration_ms)
             content = (getattr(resp, "content", "") or "").strip()
             llm_result = {
                 "model": resolved_model,

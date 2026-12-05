@@ -85,6 +85,40 @@ export type UsageSummary = {
   combined_cost_gbp?: number;
 };
 
+export type AICostSummary = {
+  as_of_uk: string;
+  window: { start_utc: string; end_utc: string };
+  currency: "GBP";
+  totals: {
+    events: number;
+    requests: number;
+    cost_est_gbp: number | null;
+    unpriced_events: number;
+    estimated_events: number;
+  };
+  by_model: Array<{
+    provider: string;
+    product: string;
+    model: string;
+    feature: string;
+    events: number;
+    requests: number;
+    units_by_type: Record<string, number>;
+    cost_est_gbp: number | null;
+    unpriced_events: number;
+    estimated_events: number;
+    rate_source: string;
+  }>;
+  daily: Array<{
+    date: string;
+    events: number;
+    requests: number;
+    cost_est_gbp: number | null;
+    unpriced_events: number;
+  }>;
+  warnings: string[];
+};
+
 export type AppEngagementSummary = {
   as_of_uk?: string;
   window?: { start_utc?: string; end_utc?: string };
@@ -1315,6 +1349,10 @@ export async function getAdminStats(): Promise<AdminStats> {
 
 export async function getAdminUsageWeekly(): Promise<UsageWeeklySummary> {
   return apiAdmin<UsageWeeklySummary>("/admin/usage/weekly");
+}
+
+export async function getAdminAICosts(days: 7 | 30 = 7): Promise<AICostSummary> {
+  return apiAdmin<AICostSummary>("/admin/usage/ai-costs", { query: { days: days === 30 ? 30 : 7 } });
 }
 
 export async function getAdminUsageSummary(params: {

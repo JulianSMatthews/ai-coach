@@ -143,6 +143,7 @@ def _log_structured_okr_prompt(
             context_meta=meta or None,
             prompt_variant=prompt_variant or "assessment_okr_structured",
             task_label="structured_okr_generation",
+            meter_usage=False,
             prompt_blocks=prompt_blocks,
             block_order=block_order,
         )
@@ -1406,6 +1407,7 @@ def make_structured_okr_llm(
     raw = ""
     llm_started_at = time.perf_counter()
     llm_duration_ms: int | None = None
+    usage_request_id: str | None = None
     try:
         resp = _client.chat.completions.create(
             model=mdl,
@@ -1414,6 +1416,13 @@ def make_structured_okr_llm(
             messages=messages,
         )
         llm_duration_ms = int((time.perf_counter() - llm_started_at) * 1000)
+        from .ai_usage import record_llm_response
+
+        usage_request_id = record_llm_response(
+            resp, user_id=(audit_context or {}).get("user_id") if isinstance(audit_context, dict) else None,
+            model=mdl, touchpoint="assessment_okr_structured", prompt_text=prompt_text,
+            duration_ms=llm_duration_ms,
+        )
         raw = (resp.choices[0].message.content or "").strip()
         # Guard: strip common markdown fences if present
         if raw.startswith("```"):
@@ -1492,6 +1501,7 @@ def make_structured_okr_llm(
         missing_both = sorted(set(missing_baseline).intersection(set(missing_target)))
         missing_meta = {
             **(audit_payload or {}),
+            **({"ai_usage_request_id": usage_request_id} if usage_request_id else {}),
             "structured_kr_count_raw": len(normalized_krs),
             "missing_baseline_count_raw": len(missing_baseline),
             "missing_target_count_raw": len(missing_target),
@@ -1556,6 +1566,7 @@ def make_structured_okr_llm(
             context_meta={
                 **(audit_payload or {}),
                 "structured_parse_or_call_error": repr(e),
+                **({"ai_usage_request_id": usage_request_id} if usage_request_id else {}),
             },
             prompt_blocks=prompt_blocks_for_log,
             block_order=block_order_for_log,

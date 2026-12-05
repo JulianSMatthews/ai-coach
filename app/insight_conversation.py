@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import uuid
 from datetime import date, datetime
 from typing import Any
 
@@ -222,6 +223,8 @@ def generate_insight_speech(user_id: int, text: Any, voice: Any, accent: Any = "
         _log_voice_failure("speech", exc)
         raise InsightConversationUnavailable("Voice playback is unavailable right now. Please try again.") from exc
     log_usage_event(user_id=int(user_id), provider="openai", product="tts", model="gpt-4o-mini-tts",
-                    units=len(text.strip()), unit_type="characters", tag="insight_conversation_speech",
-                    meta={"voice": voice, "accent": accent})
+                    units=len(text.strip()), unit_type="tts_chars", tag="insight_conversation_speech",
+                    request_id=f"insight-tts-{uuid.uuid4().hex}",
+                    meta={"voice": voice, "accent": accent, "feature": "insight_conversation_speech",
+                          "usage_source": "estimate"})
     return audio

@@ -2,10 +2,10 @@ import Link from "next/link";
 import AdminNav from "@/components/AdminNav";
 import {
   getAdminAppEngagement,
+  getAdminAICosts,
   getAdminMarketingFunnel,
   getAdminProfile,
   getAdminStats,
-  getAdminUsageSummary,
 } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
@@ -45,7 +45,7 @@ export default async function AdminHome() {
 
   const [statsResult, usageResult, engagementResult, acquisitionResult] = await Promise.allSettled([
     getAdminStats(),
-    getAdminUsageSummary({ days: 7 }),
+    getAdminAICosts(7),
     getAdminAppEngagement({ days: 7 }),
     getAdminMarketingFunnel({ days: 7 }),
   ]);
@@ -53,11 +53,7 @@ export default async function AdminHome() {
   const usage = usageResult.status === "fulfilled" ? usageResult.value : null;
   const appEngagement = engagementResult.status === "fulfilled" ? engagementResult.value : null;
   const acquisition = acquisitionResult.status === "fulfilled" ? acquisitionResult.value : null;
-  const estimatedSevenDayCost = usage
-    ? Number(usage.llm_total?.cost_est_gbp || 0) +
-      Number(usage.total_tts?.cost_est_gbp || 0) +
-      Number(usage.avatar_total?.cost_est_gbp || 0)
-    : null;
+  const estimatedSevenDayCost = usage?.totals.cost_est_gbp;
 
   const appKpis = appEngagement?.top_kpis || {};
   const todayKey = String(appEngagement?.as_of_uk || "").slice(0, 10);
@@ -134,14 +130,21 @@ export default async function AdminHome() {
         <section className="rounded-2xl border border-[#efe7db] bg-white p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p className="text-xs uppercase tracking-[0.2em] text-[#6b6257]">Estimated platform usage</p>
+              <p className="text-xs uppercase tracking-[0.2em] text-[#6b6257]">AI usage · last 7 days</p>
               <p className="mt-2 text-sm text-[#6b6257]">
-                Read-only 7-day estimate for recorded LLM, TTS, and avatar usage. Provider invoices remain authoritative.
+                {usage ? usage.totals.unpriced_events > 0
+                  ? `${usage.totals.unpriced_events.toLocaleString("en-GB")} usage records have missing prices. The known cost is a partial estimate.`
+                  : "Estimated cost of recorded AI usage. Provider invoices remain authoritative."
+                  : "AI usage could not be loaded. Try again from the usage report."}
+              </p>
+              <Link href="/admin/ai-usage" className="mt-3 inline-block text-sm font-semibold text-[#1d6a4f] underline underline-offset-4">View AI usage</Link>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-[#6b6257]">Known cost estimate</p>
+              <p className="mt-1 text-3xl font-semibold">
+                {estimatedSevenDayCost != null && Number.isFinite(estimatedSevenDayCost) ? `£${estimatedSevenDayCost.toFixed(4)}` : usage ? "Not priced" : "Unavailable"}
               </p>
             </div>
-            <span className="text-3xl font-semibold">
-              {estimatedSevenDayCost != null ? `£${estimatedSevenDayCost.toFixed(4)}` : "—"}
-            </span>
           </div>
         </section>
       </div>
