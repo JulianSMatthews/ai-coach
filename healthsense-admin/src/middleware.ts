@@ -14,7 +14,12 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
   if (PUBLIC_PATHS.includes(pathname)) {
-    return NextResponse.next();
+    const response = NextResponse.next();
+    if (pathname === "/login" && request.nextUrl.searchParams.get("reason") === "session-expired") {
+      response.cookies.set("hs_session", "", { path: "/", maxAge: 0 });
+      response.cookies.set("hs_user_id", "", { path: "/", maxAge: 0 });
+    }
+    return response;
   }
   const session = request.cookies.get("hs_session")?.value;
   if (!session) {

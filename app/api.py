@@ -5276,7 +5276,7 @@ async def twilio_status_callback(request: Request):
 
 # Mount routes
 app.include_router(router)
-# Admin routes UI (no auth on this router; protect via network or middleware if needed)
+# Legacy admin UI uses verified global-admin credentials supplied by the admin app bridge.
 app.include_router(admin_routes.admin)
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -15027,9 +15027,9 @@ def _build_prompt_cost_rows(
     # New provider request IDs correlate through prompt metadata; historical
     # numeric request IDs continue to point directly at the prompt log row.
     request_to_prompt = {
-        str(_meta_to_dict(prompt.context_meta).get("ai_usage_request_id")): pid
+        str((_meta_to_dict(prompt.context_meta) or {}).get("ai_usage_request_id")): pid
         for pid, prompt in prompt_map.items()
-        if _meta_to_dict(prompt.context_meta).get("ai_usage_request_id")
+        if (_meta_to_dict(prompt.context_meta) or {}).get("ai_usage_request_id")
     }
     paired_events = {evt.id for evt, _pid in event_pairs}
     for evt in events:

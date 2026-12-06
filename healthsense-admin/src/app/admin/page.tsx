@@ -97,9 +97,9 @@ export default async function AdminHome() {
       title: "Today",
       description: "Distinct users active and completing the app's core activities today.",
       rows: [
-        { label: "Active users", value: todayApp?.active_users ?? 0, href: "/admin/monitoring?tab=app" },
-        { label: "Check-ins", value: todayApp?.check_in_completions ?? 0, href: "/admin/monitoring?tab=app" },
-        { label: "Lessons", value: todayApp?.lesson_completions ?? 0, href: "/admin/monitoring?tab=app" },
+        { label: "Active users", value: appEngagement ? todayApp?.active_users ?? 0 : "—", href: "/admin/monitoring?tab=app" },
+        { label: "Check-ins", value: appEngagement ? todayApp?.check_in_completions ?? 0 : "—", href: "/admin/monitoring?tab=app" },
+        { label: "Lessons", value: appEngagement ? todayApp?.lesson_completions ?? 0 : "—", href: "/admin/monitoring?tab=app" },
       ],
     },
     {
@@ -107,8 +107,8 @@ export default async function AdminHome() {
       description: "App reach and completed core activities across the reporting week.",
       rows: [
         { label: "Active users", value: appKpis.active_app_users ?? "—", href: "/admin/monitoring?tab=app" },
-        { label: "Check-ins", value: appKpis.daily_check_in_completions ?? 0, href: "/admin/monitoring?tab=app" },
-        { label: "Lessons", value: appKpis.education_lesson_completions ?? 0, href: "/admin/monitoring?tab=app" },
+        { label: "Check-ins", value: appEngagement ? appKpis.daily_check_in_completions ?? 0 : "—", href: "/admin/monitoring?tab=app" },
+        { label: "Lessons", value: appEngagement ? appKpis.education_lesson_completions ?? 0 : "—", href: "/admin/monitoring?tab=app" },
       ],
     },
   ];

@@ -27,13 +27,13 @@ function fixture(overrides = {}) {
   };
 }
 
-async function render({ report = fixture(), days, error = false, home = false } = {}) {
+async function render({ report = fixture(), days, error = false, home = false, engagementError = false } = {}) {
   const calls = [];
   const mocks = {
     '@/lib/api': {
       getAdminAICosts: async windowDays => { calls.push(windowDays); if (error) throw new Error('private provider key and auth details'); return report; },
       getAdminProfile: async () => ({ user: { display_name: 'Admin' } }),
-      getAdminStats: async () => ({}), getAdminAppEngagement: async () => ({}), getAdminMarketingFunnel: async () => ({}),
+      getAdminStats: async () => ({}), getAdminAppEngagement: async () => { if (engagementError) throw new Error('unavailable'); return {}; }, getAdminMarketingFunnel: async () => ({}),
     },
     'next/link': { default: props => React.createElement('a', props) },
   };
@@ -42,6 +42,15 @@ async function render({ report = fixture(), days, error = false, home = false } 
   const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ days }) }));
   return { html, calls };
 }
+
+test('unavailable engagement is not displayed as zero activity while real empty activity remains zero', async () => {
+  const unavailable = (await render({ home: true, engagementError: true })).html;
+  const empty = (await render({ home: true })).html;
+  const today = html => html.slice(html.indexOf('Today'), html.indexOf('Last 7 days'));
+  assert.doesNotMatch(today(unavailable), />0<\/a>/);
+  assert.equal((today(unavailable).match(/>—<\/a>/g) || []).length, 3);
+  assert.equal((today(empty).match(/>0<\/a>/g) || []).length, 3);
+});
 
 test('AI usage shows separate requests and records, model/feature units, daily cost and source information', async () => {
   const { html, calls } = await render();

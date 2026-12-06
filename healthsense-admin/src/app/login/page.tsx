@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { friendlyAuthError } from "@/lib/authErrors";
+import { clearSavedAdminSession, isExpiredAdminSession } from "@/lib/adminSessionRecovery";
 
 export default function LoginPage() {
   const adminLabel = process.env.NODE_ENV === "development" ? "Admin (Develop)" : "Admin";
@@ -26,6 +27,14 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (isExpiredAdminSession(window.location)) {
+      clearSavedAdminSession();
+      setStatus("Your session expired. Please sign in again.");
+      const params = new URLSearchParams(window.location.search);
+      params.delete("reason");
+      window.history.replaceState(null, "", `${window.location.pathname}${params.size ? `?${params}` : ""}`);
+      return;
+    }
     try {
       const savedOtpId = window.sessionStorage.getItem("hs_admin_login_otp_id");
       const savedPhone = window.sessionStorage.getItem("hs_admin_login_phone");

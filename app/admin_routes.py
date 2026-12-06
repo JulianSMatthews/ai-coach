@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from types import SimpleNamespace
 
-from fastapi import APIRouter, HTTPException, Request, Form
+from fastapi import APIRouter, Depends, HTTPException, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import func, text as sa_text, case, false
 
@@ -66,7 +66,26 @@ from .kickoff import _programme_blocks as kickoff_programme_blocks, _okr_by_pill
 from .kickoff import _latest_assessment as kickoff_latest_assessment, _latest_psych as kickoff_latest_psych
 from .prompts import kr_payload_list, primary_kr_payload
 
-admin = APIRouter(prefix="/admin", tags=["admin"])
+def _require_legacy_admin(request: Request) -> User:
+    """The global legacy catalogue has no tenant filters; guard every route.
+
+    Import lazily because api.py includes this router before defining its auth
+    helpers. Browser cookies are intentionally not accepted by this backend UI;
+    the Next admin bridge supplies verified server-side admin credentials.
+    """
+    token = request.headers.get("X-Admin-Token")
+    identity = request.headers.get("X-Admin-User-Id")
+    if not token or not identity:
+        raise HTTPException(status_code=401, detail="Admin authentication required")
+    from .api import _require_admin, _is_global_admin
+
+    user = _require_admin(x_admin_token=token, x_admin_user_id=identity)
+    if not _is_global_admin(user):
+        raise HTTPException(status_code=403, detail="Global admin access required")
+    return user
+
+
+admin = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(_require_legacy_admin)])
 _PROMPT_TEMPLATE_DEFAULTS = {
     "block_order": ["system","locale","context","programme","history","okr","scores","habit","task","user"],
     "include_blocks": None,

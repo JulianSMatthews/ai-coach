@@ -20,6 +20,7 @@ function load({ session = 'real-session', cookieHeader = '', cookiesUnavailable 
       return fetcher ? fetcher(url, options) : assert.fail('No request expected');
     },
     require(name) {
+      if (name === 'react') return { cache: fn => fn };
       assert.equal(name, 'next/headers');
       return {
         cookies: async () => {
@@ -52,7 +53,7 @@ test('forged, expired, malformed and failing sessions cannot use configured admi
   ]) {
     const h = load({ session: 'forged', fetcher });
     await assert.rejects(h.api.getAdminUserInsightSelection(42), error => {
-      assert.match(error.message, /could not be verified/);
+      assert.match(error.message, /could not be verified|temporarily unavailable/);
       assert.doesNotMatch(error.message, /private|credentials|not JSON|999/);
       return true;
     });
@@ -60,6 +61,25 @@ test('forged, expired, malformed and failing sessions cannot use configured admi
     assert.equal(h.calls[0].url, 'https://api.test/api/v1/auth/me');
     assert.deepEqual(Object.entries(h.calls[0].options.headers), [['X-Session-Token', 'forged']]);
     assert.equal(h.calls[0].options.cache, 'no-store');
+  }
+});
+
+test('only missing or rejected sessions are typed as expired; outages never force a new login', async () => {
+  const missing = load({ session: null });
+  await assert.rejects(missing.api.getAdminProfile(), error => error instanceof missing.api.AdminSessionError);
+  for (const failure of ['expired', 'forbidden', 'network', 'unavailable', 'malformed']) {
+    const h = load({ fetcher: async () => {
+      if (failure === 'network') throw new Error('private network data');
+      if (failure === 'malformed') return new Response('invalid upstream JSON');
+      return new Response('', { status: failure === 'expired' ? 401 : failure === 'forbidden' ? 403 : 503 });
+    } });
+    await assert.rejects(h.api.getAdminProfile(), error => {
+      assert.equal(error instanceof h.api.AdminSessionError, failure === 'expired');
+      assert.equal(error instanceof h.api.AdminAccessError, failure === 'forbidden');
+      assert.doesNotMatch(error.message, /private|upstream JSON/);
+      return true;
+    });
+    assert.equal(h.calls.length, 1, 'Failed identity verification never calls an admin endpoint');
   }
 });
 
@@ -174,9 +194,52 @@ test('AI cost reporting is unavailable without a session or when backend admin a
     const h = load({ fetcher: async url => url.endsWith('/auth/me') ? Response.json({ user: { id: 12 } })
       : new Response('private role or account details', { status }) });
     await assert.rejects(h.api.getAdminAICosts(30), error => {
-      assert.match(error.message, /Admin access denied|session could not be verified/);
+      assert.match(error.message, /Admin access denied|temporarily unavailable/);
       assert.doesNotMatch(error.message, /private|account details/);
       return true;
     });
   }
+});
+
+test('legacy admin requests stay on the admin backend, verify the current identity and never inherit caller credentials or redirect policy', async () => {
+  const h = load({ fetcher: async (url, options) => {
+    if (url.endsWith('/auth/me')) return Response.json({ user: { id: 77 } });
+    assert.equal(url, 'https://api.test/admin/education-programmes/edit?id=42');
+    assert.equal(options.headers.get('X-Admin-User-Id'), '77');
+    assert.equal(options.headers.get('X-Admin-Token'), 'server-admin-token');
+    for (const name of ['Cookie', 'Authorization', 'X-Session-Token']) assert.equal(options.headers.get(name), null);
+    assert.equal(options.headers.get('Content-Type'), 'application/x-www-form-urlencoded');
+    assert.equal(options.redirect, 'manual'); assert.equal(options.cache, 'no-store'); assert.equal(options.method, 'POST');
+    return new Response('', { status: 303, headers: { Location: '/admin/education-programmes' } });
+  } });
+  const response = await h.api.fetchLegacyAdminResponse('education-programmes/edit?id=42', {
+    method: 'POST', body: 'title=Test', redirect: 'follow', cache: 'force-cache',
+    headers: { 'X-Admin-User-Id': '999', 'X-Admin-Token': 'spoofed', Cookie: 'private-cookie', Authorization: 'private-auth', 'X-Session-Token': 'spoofed-session', 'Content-Type': 'application/x-www-form-urlencoded' },
+  });
+  assert.equal(response.status, 303);
+});
+
+test('legacy admin proxy helpers reject unsafe paths and unauthenticated calls without upstream access', async () => {
+  const h = load();
+  for (const path of ['../api/v1/users', '%2e%2e/api/v1/users', '/admin/education-programmes', 'https://outside.test', '//outside.test', 'education-programmes/../settings', 'education\\settings', 'education-programmes#fragment']) {
+    await assert.rejects(h.api.fetchLegacyAdminResponse(path), /valid admin page/);
+  }
+  assert.equal(h.calls.length, 0);
+  const anonymous = load({ session: null });
+  await assert.rejects(anonymous.api.fetchLegacyAdminResponse('education-programmes'), error => error instanceof anonymous.api.AdminSessionError);
+  assert.equal(anonymous.calls.length, 0);
+  for (const status of [401, 403]) {
+    const denied = load({ fetcher: async url => url.endsWith('/auth/me') ? Response.json({ user: { id: 77 } }) : new Response('', { status }) });
+    await assert.rejects(denied.api.fetchLegacyAdminResponse('education-programmes'), error => error instanceof (status === 401 ? denied.api.AdminServiceError : denied.api.AdminAccessError));
+  }
+});
+
+test('a rejected server admin key is a service problem rather than an expired member session', async () => {
+  const h = load({ fetcher: async url => url.endsWith('/auth/me') ? Response.json({ user: { id: 77 } }) : new Response('', { status: 401 }) });
+  await assert.rejects(h.api.getAdminProfile(), error => {
+    assert.equal(error instanceof h.api.AdminServiceError, true);
+    assert.equal(error instanceof h.api.AdminSessionError, false);
+    assert.match(error.message, /temporarily unavailable/);
+    return true;
+  });
 });

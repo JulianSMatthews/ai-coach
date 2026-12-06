@@ -1,3 +1,5 @@
+import { cache } from "react";
+
 type FetchOptions = {
   query?: Record<string, string | number | boolean | undefined | null>;
   headers?: Record<string, string>;
@@ -1245,23 +1247,55 @@ function getBaseUrl() {
   return base.replace(/\/+$/, "");
 }
 
+export class AdminSessionError extends Error {
+  constructor(message = "Your admin session could not be verified. Please sign in again.") {
+    super(message);
+    this.name = "AdminSessionError";
+  }
+}
+
+export class AdminAccessError extends Error {
+  constructor() {
+    super("Admin access denied.");
+    this.name = "AdminAccessError";
+  }
+}
+
+export class AdminServiceError extends Error {
+  constructor() {
+    super("Admin access is temporarily unavailable. Please try again shortly.");
+    this.name = "AdminServiceError";
+  }
+}
+
+// React scopes this cache to one server render; identities never cross requests.
+const verifyAdminIdentity = cache(async (base: string, sessionToken: string, signal?: AbortSignal | null): Promise<number> => {
+  let response: Response;
+  try {
+    response = await fetch(`${base}/api/v1/auth/me`, {
+      headers: { "X-Session-Token": sessionToken }, cache: "no-store", signal,
+    });
+  } catch {
+    throw new Error("Admin access is temporarily unavailable. Please try again shortly.");
+  }
+  if (response.status === 401) throw new AdminSessionError();
+  if (response.status === 403) throw new AdminAccessError();
+  if (!response.ok) throw new Error("Admin access is temporarily unavailable. Please try again shortly.");
+  try {
+    const profile = await response.json();
+    if (!Number.isSafeInteger(profile?.user?.id) || profile.user.id <= 0) throw new Error("Invalid session identity");
+    return profile.user.id;
+  } catch {
+    throw new Error("Admin access is temporarily unavailable. Please try again shortly.");
+  }
+});
+
 async function getAdminHeaders(base: string, signal?: AbortSignal | null) {
   const token = process.env.ADMIN_API_TOKEN?.trim();
   if (!token) throw new Error("Admin access is unavailable. Please try again shortly.");
   const sessionToken = await getSessionToken();
-  if (!sessionToken) throw new Error("Sign in to access administration.");
-  let adminUserId: number;
-  try {
-    const response = await fetch(`${base}/api/v1/auth/me`, {
-      headers: { "X-Session-Token": sessionToken }, cache: "no-store", signal,
-    });
-    if (!response.ok) throw new Error("Invalid session");
-    const profile = await response.json();
-    if (!Number.isSafeInteger(profile?.user?.id) || profile.user.id <= 0) throw new Error("Invalid session identity");
-    adminUserId = profile.user.id;
-  } catch {
-    throw new Error("Your admin session could not be verified. Please sign in again.");
-  }
+  if (!sessionToken) throw new AdminSessionError("Sign in to access administration.");
+  const adminUserId = await verifyAdminIdentity(base, sessionToken, signal);
   // The backend checks this authenticated user's admin role and club scope.
   return {
     "X-Admin-Token": token,
@@ -1330,8 +1364,9 @@ async function apiAdmin<T>(path: string, options: RequestInit & { query?: FetchO
     headers,
     cache: "no-store",
   });
-  if (res.status === 401) throw new Error("Your admin session could not be verified. Please sign in again.");
-  if (res.status === 403) throw new Error("Admin access denied.");
+  // The member session was verified above. This 401 rejects the server's admin key.
+  if (res.status === 401) throw new AdminServiceError();
+  if (res.status === 403) throw new AdminAccessError();
   const text = await res.text();
   if (!res.ok) {
     throw new Error(`API ${res.status} ${res.statusText}: ${text}`);
@@ -1339,9 +1374,27 @@ async function apiAdmin<T>(path: string, options: RequestInit & { query?: FetchO
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
-export async function getAdminProfile(): Promise<AdminProfile> {
-  return apiAdmin<AdminProfile>("/admin/profile");
+export async function fetchLegacyAdminResponse(path: string, options: RequestInit = {}): Promise<Response> {
+  let decodedPath: string;
+  try { decodedPath = decodeURIComponent(path.split("?")[0]); } catch { throw new Error("Choose a valid admin page."); }
+  if (!path || path.startsWith("/") || /^[a-z][a-z\d+.-]*:/i.test(path) || path.includes("#")
+    || decodedPath.includes("\\") || decodedPath.split("/").some((segment) => segment === "." || segment === "..")) {
+    throw new Error("Choose a valid admin page.");
+  }
+  const base = getBaseUrl();
+  const adminHeaders = await getAdminHeaders(base, options.signal);
+  const headers = new Headers(options.headers);
+  for (const name of ["Cookie", "Authorization", "X-Session-Token"]) headers.delete(name);
+  Object.entries(adminHeaders).forEach(([name, value]) => headers.set(name, value));
+  const response = await fetch(`${base}/admin/${path}`, { ...options, headers, redirect: "manual", cache: "no-store" });
+  if (response.status === 401) throw new AdminServiceError();
+  if (response.status === 403) throw new AdminAccessError();
+  return response;
 }
+
+export const getAdminProfile = cache(async (): Promise<AdminProfile> => {
+  return apiAdmin<AdminProfile>("/admin/profile");
+});
 
 export async function getAdminStats(): Promise<AdminStats> {
   return apiAdmin<AdminStats>("/admin/stats");

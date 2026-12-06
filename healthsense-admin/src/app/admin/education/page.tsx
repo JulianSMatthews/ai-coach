@@ -1,21 +1,15 @@
 import AdminNav from "@/components/AdminNav";
+import { AdminAccessError, AdminSessionError, fetchLegacyAdminResponse } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
-
-function getApiBaseUrl(): string | null {
-  const raw = process.env.API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "";
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return null;
-  return trimmed.replace(/\/+$/, "");
-}
 
 type EditorProbe =
   | { ok: true }
   | { ok: false; message: string };
 
-async function probeEditor(url: string): Promise<EditorProbe> {
+async function probeEditor(): Promise<EditorProbe> {
   try {
-    const response = await fetch(url, {
+    const response = await fetchLegacyAdminResponse("education-programmes", {
       method: "GET",
       cache: "no-store",
       signal: AbortSignal.timeout(4000),
@@ -23,22 +17,24 @@ async function probeEditor(url: string): Promise<EditorProbe> {
     if (response.ok) return { ok: true };
     return {
       ok: false,
-      message: `Education editor returned HTTP ${response.status}.`,
+      message: "The education editor is temporarily unavailable. Please try again shortly.",
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "unknown error";
     return {
       ok: false,
-      message: `Could not reach ${url}. ${message}`,
+      message: error instanceof AdminAccessError
+        ? "Education programmes are shared across all clubs. A global admin account is required to edit them."
+        : error instanceof AdminSessionError
+          ? "Sign in again to access the education editor."
+          : "The education editor is temporarily unavailable. Please try again shortly.",
     };
   }
 }
 
 export default async function EducationPage() {
-  const apiBase = getApiBaseUrl();
-  const editorUrl = apiBase ? `${apiBase}/admin/education-programmes` : null;
-  const createUrl = apiBase ? `${apiBase}/admin/education-programmes/edit` : null;
-  const editorProbe = editorUrl ? await probeEditor(editorUrl) : null;
+  const editorUrl = "/api/legacy-admin/education-programmes";
+  const createUrl = "/api/legacy-admin/education-programmes/edit";
+  const editorProbe = await probeEditor();
 
   return (
     <main className="min-h-screen bg-[#f7f4ee] px-6 py-10 text-[#1e1b16]">
@@ -59,7 +55,7 @@ export default async function EducationPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {editorUrl ? (
+              {editorProbe.ok ? (
                 <a
                   href={editorUrl}
                   target="_blank"
@@ -69,7 +65,7 @@ export default async function EducationPage() {
                   Open full page
                 </a>
               ) : null}
-              {createUrl ? (
+              {editorProbe.ok ? (
                 <a
                   href={createUrl}
                   target="_blank"
@@ -83,21 +79,12 @@ export default async function EducationPage() {
           </div>
         </section>
 
-        {!editorUrl ? (
+        {!editorProbe.ok ? (
           <section className="rounded-3xl border border-[#e7e1d6] bg-white p-6">
             <p className="text-sm text-[#6b6257]">
-              `API_BASE_URL` is not configured for HealthSense Admin, so the education editor cannot be loaded here yet.
-            </p>
-          </section>
-        ) : editorProbe && !editorProbe.ok ? (
-          <section className="rounded-3xl border border-[#e7e1d6] bg-white p-6">
-            <p className="text-sm text-[#6b6257]">
-              The education editor backend could not be reached from HealthSense Admin.
+              The education editor could not be opened.
             </p>
             <p className="mt-3 text-sm text-red-600">{editorProbe.message}</p>
-            <p className="mt-3 text-xs text-[#8a8176]">
-              Check that the API server is running and that `API_BASE_URL` points to the correct backend.
-            </p>
           </section>
         ) : (
           <section className="overflow-hidden rounded-3xl border border-[#e7e1d6] bg-white shadow-[0_20px_60px_-40px_rgba(30,27,22,0.4)]">
