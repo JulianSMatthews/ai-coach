@@ -106,6 +106,7 @@ test('legacy catalogue HTML navigation, forms, inline fetches and media are rewr
   assert.doesNotMatch(html, /Sensitive diagnostics|Paid GET|\/admin\/runs|\/admin\/prompt-templates/);
   assert.equal(result.headers.get('Content-Length'), null);
   assert.equal(result.headers.get('Content-Encoding'), null);
+  assert.equal(result.headers.get('Referrer-Policy'), 'same-origin', 'HTML form submissions must retain a verifiable Origin');
   assert.equal(result.headers.get('Content-Type'), 'text/html; charset=utf-8');
 });
 

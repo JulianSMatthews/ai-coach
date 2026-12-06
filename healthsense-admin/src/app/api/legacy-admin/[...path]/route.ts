@@ -24,7 +24,9 @@ const PRIVATE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
   "Pragma": "no-cache",
   "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
+  // Keep Origin on same-origin HTML form POSTs for the CSRF check below.
+  // no-referrer serializes Origin as null for navigation/non-CORS requests.
+  "Referrer-Policy": "same-origin",
   "X-Frame-Options": "SAMEORIGIN",
   "Content-Security-Policy": "frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
 };
