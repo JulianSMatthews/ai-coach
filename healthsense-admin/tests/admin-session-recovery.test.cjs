@@ -47,20 +47,38 @@ test('the layout permits verified admins, denies forbidden accounts, and retains
   }
 });
 
-test('the expired-session login response deletes stale cookies while normal login keeps them', () => {
+test('the expired-session login response deletes stale cookies while normal login keeps them', async () => {
   const cookies = [];
   const checked = load('src/middleware.ts', { 'next/server': { NextResponse: {
     next: () => ({ cookies: { set: (name, value, options) => cookies.push({ name, value, options }) } }),
   } } }).middleware;
   for (const reason of ['', '?reason=session-expired']) {
     cookies.length = 0;
-    checked({ nextUrl: new URL(`https://admin.test/login${reason}`) });
+    await checked({ nextUrl: new URL(`https://admin.test/login${reason}`) });
     assert.equal(cookies.length, reason ? 2 : 0);
     for (const cookie of cookies) {
       assert.ok(['hs_session', 'hs_user_id'].includes(cookie.name));
       assert.equal(cookie.value, ''); assert.equal(cookie.options.maxAge, 0); assert.equal(cookie.options.path, '/');
     }
   }
+});
+
+test('the admin error boundary offers reset and safe navigation without exposing server errors', () => {
+  let resets = 0;
+  const Boundary = load('src/app/admin/error.tsx').default;
+  const tree = Boundary({ error: Object.assign(new Error('PRIVATE SERVER CREDENTIALS'), { digest: 'PRIVATE DIGEST' }), reset: () => { resets++; } });
+  const html = renderToStaticMarkup(tree);
+  assert.match(html, /Admin page could not be loaded/);
+  assert.match(html, /Your saved session has been kept/);
+  assert.match(html, /href="\/admin"/); assert.match(html, /href="\/login"/);
+  assert.doesNotMatch(html, /PRIVATE|CREDENTIALS|DIGEST/);
+  function button(node) {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) return node.map(button).find(Boolean);
+    return node.type === 'button' ? node : button(node.props?.children);
+  }
+  button(tree).props.onClick();
+  assert.equal(resets, 1);
 });
 
 test('expired login clears saved credentials and pending setup without attempting to restore the rejected session', () => {
