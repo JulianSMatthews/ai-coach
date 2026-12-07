@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, HTMLAttributes } from "react";
 import type {
   PillarProgressConcept,
   PillarProgressGuidance,
@@ -11,6 +11,7 @@ import type {
 } from "@/lib/api";
 import {
   conceptProgressAriaLabel,
+  progressDateOffset,
   progressPillarOverview,
   progressScoreLabel,
   progressStatusColor,
@@ -93,6 +94,11 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [selectedWeek, setSelectedWeek] = useState<{ userId: string; initialPillarKey: string | null; anchor: string | null; pillarKey: string | null } | null>(null);
+  const [currentWeek, setCurrentWeek] = useState<{ userId: string; start: string; through: string } | null>(null);
+  const weekWasSelected = selectedWeek?.userId === userId && selectedWeek.initialPillarKey === initialPillarKey;
+  const weekAnchor = weekWasSelected ? selectedWeek.anchor : null;
+  const requestedPillarKey = weekWasSelected ? selectedWeek.pillarKey : String(initialPillarKey || "").trim().toLowerCase();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [pillarDetail, setPillarDetail] = useState<PillarProgressPillar | null>(null);
   const [guidance, setGuidance] = useState<PillarProgressGuidance | null>(null);
@@ -102,6 +108,8 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
   const guidanceVersionRef = useRef(0);
   const guidanceHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const conceptButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const swipeClickUntilRef = useRef(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -118,6 +126,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
       setProgress(null);
       try {
         const params = new URLSearchParams({ userId });
+        if (weekAnchor) params.set("anchorDate", weekAnchor);
         const response = await fetch(`/api/pillar-progress?${params}`, {
           cache: "no-store", signal: controller.signal,
         });
@@ -128,7 +137,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
         }
         if (!controller.signal.aborted) {
           const nextProgress = payload as PillarProgressResponse;
-          const requestedPillarKey = String(initialPillarKey || "").trim().toLowerCase();
+          if (!weekAnchor) setCurrentWeek({ userId, start: nextProgress.week.start, through: nextProgress.week.through });
           setProgress(nextProgress);
           setPillarDetail(nextProgress.pillars.find((pillar) => pillar.pillar_key === requestedPillarKey) ?? null);
         }
@@ -140,7 +149,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
     };
     void loadProgress();
     return () => controller.abort();
-  }, [initialPillarKey, reload, userId]);
+  }, [initialPillarKey, reload, userId, weekAnchor, requestedPillarKey]);
 
   useEffect(() => () => {
     guidanceVersionRef.current += 1;
@@ -211,6 +220,56 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
   const detailOpen = Boolean(selection || pillarDetail);
   const selectionHasScoredAnswers = Boolean(selection && selection.concept.scored_days_count > 0);
   const overviewPillars = progress ? progressPillarOverview(progress.pillars) : [];
+  const knownCurrentWeek = currentWeek?.userId === userId ? currentWeek : null;
+  const displayedStart = weekAnchor ? progressDateOffset(weekAnchor, -6) : knownCurrentWeek?.start;
+  const displayedThrough = weekAnchor || knownCurrentWeek?.through;
+  const selectWeek = (anchor: string | null) => {
+    setSelectedWeek({ userId, initialPillarKey, anchor, pillarKey: pillarDetail?.pillar_key ?? null });
+  };
+  const changeWeek = (direction: -1 | 1) => {
+    if (loading || !displayedStart || !knownCurrentWeek || (direction === 1 && !weekAnchor)) return;
+    const nextStart = progressDateOffset(displayedStart, direction * 7);
+    selectWeek(nextStart >= knownCurrentWeek.start ? null : progressDateOffset(nextStart, 6));
+  };
+  const weekSwipeProps: HTMLAttributes<HTMLElement> = {
+    style: { touchAction: "pan-y pinch-zoom" },
+    onPointerDown: (event) => {
+      swipeStartRef.current = event.pointerType === "touch" && event.isPrimary
+        ? { x: event.clientX, y: event.clientY } : null;
+    },
+    onPointerCancel: () => { swipeStartRef.current = null; },
+    onPointerUp: (event) => {
+      const start = swipeStartRef.current;
+      swipeStartRef.current = null;
+      if (!start || loading) return;
+      const horizontal = event.clientX - start.x;
+      const vertical = event.clientY - start.y;
+      if (Math.abs(horizontal) < 60 || Math.abs(horizontal) <= Math.abs(vertical) * 1.5) return;
+      swipeClickUntilRef.current = Date.now() + 350;
+      changeWeek(horizontal > 0 ? -1 : 1);
+    },
+    onClickCapture: (event) => {
+      if (Date.now() < swipeClickUntilRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+  };
+  const weekNavigation = displayedStart && displayedThrough ? (
+    <nav aria-label="Progress weeks" className="mt-2">
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" onClick={() => changeWeek(-1)} disabled={loading} aria-label="Previous week" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border)] text-2xl text-[var(--text-primary)] disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-offset-2">‹</button>
+        <p aria-live="polite" aria-atomic="true" className="text-center text-[12px] leading-5 text-[var(--text-secondary)]">
+          <span className="block font-semibold text-[var(--text-primary)]">{progressWeekLabel(displayedStart, displayedThrough)}</span>
+          {weekAnchor ? "Full week" : "Week to date"}
+        </p>
+        <button type="button" onClick={() => changeWeek(1)} disabled={loading || !weekAnchor} aria-label="Next week" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border)] text-2xl text-[var(--text-primary)] disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-offset-2">›</button>
+      </div>
+      <div className="mt-1 flex min-h-8 items-center justify-center text-[11px] text-[var(--text-secondary)]">
+        {weekAnchor ? <button type="button" disabled={loading} onClick={() => selectWeek(null)} className="min-h-11 px-3 font-semibold underline underline-offset-4 disabled:opacity-30">This week</button> : <span>Swipe to view previous weeks</span>}
+      </div>
+    </nav>
+  ) : null;
 
   return (
     <section className={`flex h-full min-h-0 flex-col ${detailOpen ? "pb-[calc(7rem+env(safe-area-inset-bottom))] pt-4 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] sm:pt-6" : "pb-[calc(6rem+env(safe-area-inset-bottom))] pt-4 sm:pt-6"}`} aria-label="Pillar progress">
@@ -276,7 +335,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
             </ConceptGuidanceCard>
           </div>
         ) : pillarDetail ? (
-          <article aria-label={`${pillarDetail.label} concept scores`} className="mx-auto w-full min-w-0 max-w-[29rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6">
+          <article {...weekSwipeProps} aria-label={`${pillarDetail.label} concept scores`} className="mx-auto w-full min-w-0 max-w-[29rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6">
             <div className="border-b border-[var(--border)] pb-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
@@ -289,6 +348,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
                 </div>
                 <span role="img" aria-label={`${pillarDetail.label}: ${pillarDetail.score == null ? "not scored" : `${progressScoreLabel(pillarDetail.score)} out of 100`}`}><ProgressCircle score={pillarDetail.score} status={pillarDetail.status} /></span>
               </div>
+              {weekNavigation}
             </div>
             <section aria-label={`${pillarDetail.label} concepts`} className="mt-5 space-y-3">
               <div>
@@ -331,13 +391,18 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
             {progress?.rag_explanation ? <p className="mt-4 text-xs leading-6 text-[var(--text-secondary)]">{progress.rag_explanation}</p> : null}
           </article>
         ) : (
-          <article aria-label="Pillar progress overview" className={`mx-auto w-full min-w-0 max-w-[48rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6 ${styles.overview}`}>
+          <article
+            {...weekSwipeProps}
+            aria-label="Pillar progress overview"
+            aria-busy={loading}
+            className={`mx-auto w-full min-w-0 max-w-[48rem] rounded-[30px] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm sm:p-6 ${styles.overview}`}
+          >
             <div className="border-b border-[var(--border)] pb-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="min-w-0 flex-1 text-[22px] font-semibold leading-7 text-[var(--text-primary)]">Pillar progress</h2>
                 <button type="button" onClick={onEditGoals} className="min-h-11 shrink-0 text-[11px] font-semibold text-[var(--text-secondary)] underline underline-offset-4">Edit goals</button>
               </div>
-              {progress ? <p className="mt-2 text-[12px] leading-5 text-[var(--text-secondary)]">{progressWeekLabel(progress.week.start, progress.week.through)} · Week to date</p> : null}
+              {weekNavigation}
             </div>
             {loading ? <p role="status" className="py-4 text-sm text-[var(--text-secondary)]">Loading your progress…</p> : null}
             {error ? (

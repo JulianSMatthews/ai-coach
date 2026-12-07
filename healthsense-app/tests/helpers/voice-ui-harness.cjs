@@ -6,8 +6,11 @@ const ts = require('typescript');
 
 const STEP = { pillarKey: 'purpose', conceptKey: 'values_alignment', guidanceGeneratedAt: '2026-12-02T10:00:00Z', label: 'Values' };
 const SUMMARY = 'You have a few small steps to choose from. Start with one that fits your day, and give yourself room to practise.';
-const CONFIG = { voices: [{ id: 'marin', label: 'Marin' }, { id: 'sage', label: 'Sage' }], default_voice: 'marin', conversation_available: true, speech_available: true };
-const ACCENT_CONFIG = { ...CONFIG, accents: [{ id: 'en-GB', label: 'British English' }, { id: 'en-US', label: 'American English' }], default_accent: 'en-GB' };
+const CONFIG = { voices: [
+  { id: 'en-GB-SoniaNeural', label: 'Sonia · British English' },
+  { id: 'en-GB-LibbyNeural', label: 'Libby · British English' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan · British English' },
+], default_voice: 'en-GB-SoniaNeural', conversation_available: true, speech_available: true };
 
 function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = false, storage = new Map(), strictGesture = false, primeAudio = false, componentPath = 'src/components/InsightConversationCard.tsx' } = {}) {
   const instances = new Map(), modules = new Map(), hosts = new Map(), calls = [], audio = [], created = [], revoked = [], renders = [], events = new Map(), portalContainers = [];
@@ -244,4 +247,4 @@ function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = fal
   };
 }
 
-module.exports = { harness, STEP, SUMMARY, CONFIG, ACCENT_CONFIG };
+module.exports = { harness, STEP, SUMMARY, CONFIG };

@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 
 from app import pillar_progress as progress
 from app import pillar_tracker as tracker
+from app import coach_insight as insight
+from app import insight_conversation as conversation
 
 
 class PillarProgressTests(unittest.TestCase):
@@ -62,6 +64,21 @@ class PillarProgressTests(unittest.TestCase):
         self.assertEqual(pillar['status'], 'grey')
         self.assertEqual(pillar['scored_days_count'], 0)
         self.assertEqual([day['date'] for day in pillar['concepts'][0]['days']], ['2026-11-16', '2026-11-17', '2026-11-18'])
+        self.generate.assert_not_called()
+
+    def test_previous_week_anchor_loads_the_complete_week_without_current_answers(self):
+        sunday = self.monday - timedelta(days=1)
+        self.rows['purpose'] = {
+            sunday - timedelta(days=6): self.day(values={'values_alignment': 0}),
+            sunday: self.day(values={'values_alignment': 0}),
+            self.today: self.day(),
+        }
+        result = progress.get_pillar_progress(1, anchor=sunday)
+        self.assertEqual(result['week'], {'start': '2026-11-09', 'end': '2026-11-15', 'through': '2026-11-15', 'elapsed_days': 7})
+        values = next(item for item in result['pillars'][0]['concepts'] if item['concept_key'] == 'values_alignment')
+        self.assertEqual(values['answered_days_count'], 2)
+        self.assertEqual(values['score'], 0)
+        self.assertEqual(values['days'][-1]['date'], sunday.isoformat())
         self.generate.assert_not_called()
 
     def test_active_pillars_only_and_empty_optional_pillars_are_not_scored(self):
@@ -199,6 +216,100 @@ class PillarProgressTests(unittest.TestCase):
             self.assertFalse(progress.get_concept_coaching(1, 'purpose', 'contribution_connection')['cached'])
         self.assertEqual(self.generate.call_count, 3)
 
+    def test_selected_period_scopes_guidance_evidence_and_cache(self):
+        sunday = self.monday - timedelta(days=1)
+        prior_monday = tracker.start_of_week(sunday)
+        self.rows['purpose'] = {
+            sunday: self.day(values={'values_alignment': 0}),
+            self.today: self.day(values={'values_alignment': 3}),
+        }
+        previous = progress.get_concept_coaching(1, 'purpose', 'values_alignment', anchor=sunday, week_start=prior_monday)
+        self.assertEqual((previous['week_start'], previous['through']), ('2026-11-09', '2026-11-15'))
+        prompt = self.generate.call_args.args[0]
+        self.assertIn('2026-11-15', prompt)
+        self.assertNotIn('2026-11-18', prompt)
+        self.assertTrue(progress.get_concept_coaching(1, 'purpose', 'values_alignment', anchor=sunday, week_start=prior_monday)['cached'])
+        self.assertEqual(self.generate.call_count, 1)
+        current = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        self.assertFalse(current['cached'])
+        self.assertEqual(current['through'], self.today.isoformat())
+        self.assertEqual(self.generate.call_count, 2)
+
+    def test_historical_guidance_preserves_current_step_for_voice_bookmark_and_return_visit(self):
+        sunday = self.monday - timedelta(days=1)
+        self.rows['purpose'] = {
+            sunday: self.day(values={'values_alignment': 0}),
+            self.today: self.day(values={'values_alignment': 0}),
+        }
+        self.enterContext(patch.object(insight, 'tracker_today', return_value=self.today))
+        self.enterContext(patch.object(insight, '_get_json_pref', side_effect=lambda user, key: self.cache.get((user, key), {})))
+        self.enterContext(patch.object(insight, '_read_working_on_preferences', return_value=[]))
+        self.enterContext(patch.object(conversation, '_read_working_on_preferences', return_value=[]))
+        current = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        self.generate.return_value = json.dumps({'action': 'A separate step based on the earlier week.'})
+        previous = progress.get_concept_coaching(
+            1, 'purpose', 'values_alignment', anchor=sunday, week_start=tracker.start_of_week(sunday),
+        )
+        self.assertNotEqual(current['generated_at'], previous['generated_at'])
+        key = (1, progress._cache_key('purpose', 'values_alignment'))
+        self.assertEqual(self.cache[key]['result']['through'], sunday.isoformat())
+        discovered = conversation.get_insight_conversation_steps(1)['steps']
+        self.assertEqual(discovered, [{
+            'pillar_key': 'purpose', 'concept_key': 'values_alignment',
+            'guidance_generated_at': current['generated_at'], 'label': current['concept_label'],
+        }])
+        reference = {key: discovered[0][key] for key in ('pillar_key', 'concept_key', 'guidance_generated_at')}
+        self.assertEqual(conversation._resolve_steps(1, [reference]), [{
+            'concept': current['concept_label'], 'small_step': current['action'],
+        }])
+        candidates, breakdown = insight._review_concepts(1)
+        candidate = next(row for row in candidates if row['concept_key'] == 'values_alignment')
+        bookmarked = insight._bookmark_snapshot(1, candidate, breakdown, current['generated_at'])
+        self.assertEqual(bookmarked['saved_guidance'], current)
+        self.assertEqual(bookmarked['source_through'], self.today.isoformat())
+        self.assertNotEqual(bookmarked['saved_guidance']['action'], previous['action'])
+        returned = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        self.assertTrue(returned['cached'])
+        self.assertEqual(returned['generated_at'], current['generated_at'])
+        self.assertEqual(self.generate.call_count, 2)
+
+    def test_historical_guidance_cache_remains_bounded_without_nested_history(self):
+        sundays = [self.monday - timedelta(days=1 + 7 * index) for index in range(12)]
+        self.rows['purpose'] = {day: self.day() for day in sundays}
+        self.rows['purpose'][self.today] = self.day(values={'values_alignment': 0})
+        self.enterContext(patch.object(insight, '_get_json_pref', side_effect=lambda user, key: self.cache.get((user, key), {})))
+        self.enterContext(patch.object(conversation, '_read_working_on_preferences', return_value=[]))
+        current = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        for sunday in sundays:
+            progress.get_concept_coaching(
+                1, 'purpose', 'values_alignment', anchor=sunday, week_start=tracker.start_of_week(sunday),
+            )
+        cached = self.cache[(1, progress._cache_key('purpose', 'values_alignment'))]
+        self.assertLessEqual(len(cached.get('history', [])), 7)
+        self.assertTrue(cached.get('history'))
+        self.assertTrue(all('history' not in entry for entry in cached['history']))
+        self.assertEqual(cached['result']['through'], sundays[-1].isoformat())
+        self.assertEqual(conversation._resolve_steps(1, [{
+            'pillar_key': 'purpose', 'concept_key': 'values_alignment',
+            'guidance_generated_at': current['generated_at'],
+        }]), [{'concept': current['concept_label'], 'small_step': current['action']}])
+        returned = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        self.assertTrue(returned['cached'])
+        self.assertEqual(returned['generated_at'], current['generated_at'])
+        self.assertEqual(self.generate.call_count, 13)
+
+    def test_invalid_period_never_generates_guidance(self):
+        for options in (
+            {'anchor': self.today},
+            {'week_start': self.monday},
+            {'anchor': self.today, 'week_start': self.today},
+            {'anchor': self.today, 'week_start': self.monday - timedelta(days=7)},
+            {'anchor': self.today + timedelta(days=1), 'week_start': self.monday},
+        ):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                progress.get_concept_coaching(1, 'purpose', 'values_alignment', **options)
+        self.generate.assert_not_called()
+
     def test_legacy_or_invalid_cached_guidance_is_replaced_with_action_only(self):
         self.rows['purpose'] = {self.today: self.day()}
         first = progress.get_concept_coaching(1, 'purpose', 'contribution_connection')
@@ -286,7 +397,8 @@ class PillarProgressRouteTests(unittest.TestCase):
         namespace = {'api_v1': self.api, 'Request': Request, 'Header': Header, 'HTTPException': HTTPException,
                      'Body': Body, 'Any': Any, '_resolve_user_access': self.access,
                      '_is_readonly_admin_preview_request': self.readonly, 'get_pillar_progress': self.get,
-                     'get_concept_coaching': self.coach, 'CoachingUnavailableError': progress.CoachingUnavailableError}
+                     'get_concept_coaching': self.coach, 'CoachingUnavailableError': progress.CoachingUnavailableError,
+                     'parse_tracker_anchor': tracker.parse_tracker_anchor}
         tree = ast.parse((Path(__file__).parents[1] / 'app' / 'api.py').read_text())
         routes = ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef)
                                   and node.name in {'api_user_pillar_progress', 'api_user_pillar_progress_coaching'}], type_ignores=[])
@@ -302,6 +414,35 @@ class PillarProgressRouteTests(unittest.TestCase):
         self.assertEqual(self.post().status_code, 200)
         self.coach.assert_called_once_with(8, 'purpose', 'contribution_connection')
         self.assertEqual(self.access.call_count, 2)
+
+    def test_routes_forward_selected_week_and_guidance_period(self):
+        self.assertEqual(self.client.get('/users/8/pillar-progress?anchor_date=2026-11-15').status_code, 200)
+        self.get.assert_called_once_with(8, anchor=date(2026, 11, 15))
+        response = self.client.post('/users/8/pillar-progress/coaching', json={
+            'pillar_key': 'purpose', 'concept_key': 'values_alignment',
+            'week_start': '2026-11-09', 'through': '2026-11-15',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.coach.assert_called_once_with(8, 'purpose', 'values_alignment', anchor=date(2026, 11, 15), week_start=date(2026, 11, 9))
+
+    def test_malformed_dates_and_incomplete_periods_are_rejected_before_backend_access(self):
+        for anchor in ('', '2026-02-30', '20261115', '2026-11-15T00:00:00', 'tomorrow'):
+            with self.subTest(anchor=anchor):
+                self.assertEqual(self.client.get('/users/8/pillar-progress', params={'anchor_date': anchor}).status_code, 400)
+        for period in (
+            {'week_start': '2026-11-09'}, {'through': '2026-11-15'},
+            {'week_start': '2026-11-09', 'through': '2026-02-30'},
+            {'week_start': '20261109', 'through': '2026-11-15'},
+            {'week_start': None, 'through': None},
+            {'week_start': 20261109, 'through': '2026-11-15'},
+        ):
+            with self.subTest(period=period):
+                response = self.client.post('/users/8/pillar-progress/coaching', json={
+                    'pillar_key': 'purpose', 'concept_key': 'values_alignment', **period,
+                })
+                self.assertEqual(response.status_code, 400)
+        self.get.assert_not_called()
+        self.coach.assert_not_called()
 
     def test_denied_access_prevents_both_data_and_generation(self):
         self.access.side_effect = HTTPException(status_code=403, detail='Access denied')

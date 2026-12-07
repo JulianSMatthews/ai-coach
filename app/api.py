@@ -8128,10 +8128,16 @@ def api_user_pillar_checkin_message(
 def api_user_pillar_progress(
     user_id: int,
     request: Request,
+    anchor_date: str | None = None,
     x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     x_admin_user_id: str | None = Header(None, alias="X-Admin-User-Id"),
 ):
     _resolve_user_access(request=request, user_id=user_id, x_admin_token=x_admin_token, x_admin_user_id=x_admin_user_id)
+    if anchor_date is not None:
+        anchor = parse_tracker_anchor(anchor_date)
+        if anchor is None or anchor.isoformat() != anchor_date:
+            raise HTTPException(status_code=400, detail="anchor_date must be YYYY-MM-DD")
+        return get_pillar_progress(user_id, anchor=anchor)
     return get_pillar_progress(user_id)
 
 
@@ -8148,6 +8154,15 @@ def api_user_pillar_progress_coaching(
         raise HTTPException(status_code=403, detail="Admin app preview is read-only")
     payload = body or {}
     try:
+        if "week_start" in payload or "through" in payload:
+            week_start = parse_tracker_anchor(payload.get("week_start"))
+            through = parse_tracker_anchor(payload.get("through"))
+            if (week_start is None or through is None
+                    or week_start.isoformat() != payload.get("week_start") or through.isoformat() != payload.get("through")):
+                raise ValueError("week_start and through must be YYYY-MM-DD dates supplied together.")
+            return get_concept_coaching(
+                user_id, payload.get("pillar_key"), payload.get("concept_key"), anchor=through, week_start=week_start,
+            )
         return get_concept_coaching(user_id, payload.get("pillar_key"), payload.get("concept_key"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -8501,9 +8516,9 @@ def api_user_coach_insight_speech(user_id: int, request: Request, body: dict[str
     headers = {"Cache-Control": "private, no-store"}
     payload = body or {}
     try:
-        if set(payload) - {"text", "voice", "accent"}:
+        if set(payload) - {"text", "voice"}:
             raise ValueError("Choose a conversation message and an available voice.")
-        audio = generate_insight_speech(user_id, payload.get("text"), payload.get("voice"), payload.get("accent", "en-GB"))
+        audio = generate_insight_speech(user_id, payload.get("text"), payload.get("voice"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc), headers=headers) from exc
     except InsightConversationUnavailable as exc:

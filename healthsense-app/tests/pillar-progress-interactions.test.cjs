@@ -71,7 +71,9 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
       const result = await coachRequest(JSON.parse(options.body), options);
       return result instanceof Response ? result : Response.json(result);
     }
-    const data = JSON.parse(JSON.stringify(progressData)); data.user_id = Number(new URL(url, 'https://app.test').searchParams.get('userId'));
+    const result = typeof progressData === 'function' ? await progressData(url, options) : progressData;
+    if (result instanceof Response) return result;
+    const data = JSON.parse(JSON.stringify(result)); data.user_id = Number(new URL(url, 'https://app.test').searchParams.get('userId'));
     return Response.json(data);
   };
   const helperExports = {};
@@ -154,14 +156,142 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
     guidanceHeadings: () => all(tree, node => node.type === 'h3').map(node => text(node).trim()),
     reveals: () => all(tree, node => node.props?.className?.includes('guidance-reveal')).map(node => node.props.className),
     buttons: () => all(tree, node => node.type === 'button').map(node => node.props['aria-label'] || text(node).trim()),
+    disabled: label => Boolean(all(tree, node => node.type === 'button').find(node => node.props['aria-label'] === label)?.props.disabled),
+    async swipe(horizontal, vertical = 0, pointerType = 'touch', cancel = false) {
+      const article = all(tree, node => node.type === 'article' && typeof node.props.onPointerDown === 'function')[0];
+      assert.ok(article);
+      article.props.onPointerDown({ pointerType, isPrimary: true, clientX: 120, clientY: 120 });
+      if (cancel) article.props.onPointerCancel();
+      article.props.onPointerUp({ pointerType, isPrimary: true, clientX: 120 + horizontal, clientY: 120 + vertical });
+      await flush();
+    },
     async click(label) {
       const button = all(tree, node => node.type === 'button').find(node => (node.props['aria-label'] || text(node).trim()).startsWith(label));
-      assert.ok(button, `Missing button ${label}`); button.props.onClick(); await flush();
+      assert.ok(button, `Missing button ${label}`); if (!button.props.disabled) button.props.onClick(); await flush();
     },
     async update(next) { props = { ...props, ...next }; dirty = true; await flush(); },
     unmount() { unmounted = true; slots.forEach(slot => slot?.cleanup?.()); },
   };
 }
+
+function mondayProgress(url) {
+  const data = sample();
+  const anchor = new URL(url, 'https://app.test').searchParams.get('anchorDate');
+  const through = anchor || '2026-11-23';
+  const start = new Date(`${through}T12:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+  data.week = { start: start.toISOString().slice(0, 10), end: anchor || '2026-11-29', through, elapsed_days: anchor ? 7 : 1 };
+  if (!anchor) {
+    data.pillars = data.pillars.map(pillar => ({ ...pillar, score: null, status: 'grey', completed_days_count: 0, elapsed_days: 1 }));
+  }
+  return data;
+}
+
+test('Monday progress can browse full previous weeks and return to this week without entering the future', async t => {
+  const h = harness(undefined, mondayProgress); t.after(() => h.unmount()); await h.flush();
+  assert.match(h.text(), /23 Nov.*Week to date/);
+  assert.equal(h.disabled('Next week'), true);
+  assert.equal(h.disabled('Previous week'), false);
+  await h.click('Previous week');
+  assert.equal(new URL(h.calls.at(-1).url, 'https://app.test').searchParams.get('anchorDate'), '2026-11-22');
+  assert.match(h.text(), /16 Nov – 22 Nov.*Full week/);
+  assert.match(h.pillarMarks().find(mark => mark.key === 'purpose').text, /50/);
+  assert.equal(h.disabled('Next week'), false);
+  await h.click('Previous week');
+  assert.match(h.text(), /9 Nov – 15 Nov.*Full week/);
+  await h.click('Next week');
+  assert.match(h.text(), /16 Nov – 22 Nov/);
+  await h.click('This week');
+  assert.equal(new URL(h.calls.at(-1).url, 'https://app.test').searchParams.has('anchorDate'), false);
+  assert.match(h.text(), /23 Nov.*Week to date/);
+  const count = h.calls.length;
+  await h.click('Next week'); await h.swipe(-100);
+  assert.equal(h.calls.length, count);
+  assert.equal(h.calls.filter(call => call.options.method === 'POST').length, 0);
+});
+
+test('horizontal touch swipes change weeks while short drags, vertical scrolls, cancelled touches and mouse drags do not', async t => {
+  const h = harness(undefined, mondayProgress); t.after(() => h.unmount()); await h.flush();
+  for (const gesture of [[30, 0], [100, 110], [100, 0, 'mouse'], [100, 0, 'touch', true]]) await h.swipe(...gesture);
+  assert.equal(h.calls.length, 1);
+  await h.swipe(100, 10);
+  assert.match(h.text(), /16 Nov – 22 Nov.*Full week/);
+  await h.swipe(-100, 10);
+  assert.match(h.text(), /23 Nov.*Week to date/);
+  assert.equal(h.calls.length, 3);
+});
+
+test('historical concepts request guidance using the displayed full week', async t => {
+  const h = harness(async body => ({ source: 'ai', pillar_key: body.pillarKey, concept_key: body.conceptKey,
+    week_start: body.weekStart, through: body.through, action: 'A step based on LAST WEEK.' }), mondayProgress);
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Previous week'); await h.click('Purpose:');
+  assert.match(h.text(), /16 Nov – 22 Nov.*Full week/);
+  await h.click('Contribution:');
+  assert.deepEqual(JSON.parse(h.calls.at(-1).options.body), {
+    userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-22',
+  });
+  assert.match(h.text(), /LAST WEEK/);
+  await h.click('Back to concepts'); await h.click('Back to pillars');
+  assert.match(h.text(), /16 Nov – 22 Nov.*Full week/);
+});
+
+test('a failed historical request keeps week navigation available for retry or returning to this week', async t => {
+  const h = harness(undefined, url => new URL(url, 'https://app.test').searchParams.has('anchorDate')
+    ? Response.json({ error: 'Could not load last week.' }, { status: 503 }) : mondayProgress(url));
+  t.after(() => h.unmount()); await h.flush(); await h.click('Previous week');
+  assert.match(h.text(), /Could not load last week/);
+  assert.match(h.text(), /16 Nov – 22 Nov/);
+  assert.ok(h.buttons().includes('Try again'));
+  await h.click('This week');
+  assert.match(h.text(), /23 Nov.*Week to date/);
+  assert.doesNotMatch(h.text(), /Could not load last week/);
+});
+
+test('week selection stays on the overview after a cue-card entry and resets when the member changes', async t => {
+  const h = harness(undefined, mondayProgress, { initialPillarKey: 'purpose' });
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Back to pillars'); await h.click('Previous week');
+  assert.equal(h.rows()[0].label, 'Pillar progress overview');
+  await h.click('This week');
+  assert.equal(h.rows()[0].label, 'Pillar progress overview');
+  await h.click('Previous week');
+  await h.update({ userId: '43' });
+  assert.equal(h.rows()[0].label, 'Purpose concept scores');
+  const params = new URL(h.calls.at(-1).url, 'https://app.test').searchParams;
+  assert.equal(params.get('userId'), '43');
+  assert.equal(params.has('anchorDate'), false);
+});
+
+test('direct pillar entry can navigate weeks by arrow and swipe while keeping the same pillar open', async t => {
+  const h = harness(undefined, mondayProgress, { initialPillarKey: 'purpose' });
+  t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.rows()[0].label, 'Purpose concept scores');
+  await h.click('Previous week');
+  assert.equal(h.rows()[0].label, 'Purpose concept scores');
+  assert.match(h.text(), /16 Nov – 22 Nov.*Full week/);
+  await h.swipe(100);
+  assert.equal(h.rows()[0].label, 'Purpose concept scores');
+  assert.match(h.text(), /9 Nov – 15 Nov.*Full week/);
+  await h.click('This week');
+  assert.equal(h.rows()[0].label, 'Purpose concept scores');
+  assert.match(h.text(), /23 Nov.*Week to date/);
+  await h.click('Back to pillars'); await h.click('Previous week');
+  assert.equal(h.rows()[0].label, 'Pillar progress overview');
+});
+
+test('changing members aborts a pending historical week and ignores its late response', async t => {
+  let pending;
+  const h = harness(undefined, (url, options) => new URL(url, 'https://app.test').searchParams.has('anchorDate')
+    ? new Promise(resolve => { pending = { url, options, resolve }; }) : mondayProgress(url));
+  t.after(() => h.unmount()); await h.flush(); await h.click('Previous week');
+  assert.equal(h.disabled('Previous week'), true);
+  await h.update({ userId: '43' });
+  assert.equal(pending.options.signal.aborted, true);
+  pending.resolve(mondayProgress(pending.url)); await h.flush();
+  assert.match(h.text(), /23 Nov.*Week to date/);
+  assert.doesNotMatch(h.text(), /16 Nov – 22 Nov/);
+});
 
 test('opening progress shows only pillars and opening concept scores does not generate coaching', async t => {
   const h = harness(); t.after(() => h.unmount()); await h.flush();
@@ -286,7 +416,7 @@ test('only the tapped concept generates guidance and both back levels restore fo
   const h = harness(); t.after(() => h.unmount()); await h.flush();
   await h.click('Purpose:');
   await h.click('Contribution:');
-  assert.deepEqual(JSON.parse(h.calls[1].options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection' });
+  assert.deepEqual(JSON.parse(h.calls[1].options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-18' });
   assert.match(h.text(), /Step for contribution_connection/);
   assert.doesNotMatch(h.text(), /Reflect on contribution_connection|Step for values_alignment|HIDDEN INSIGHT/);
   await h.click('Back to concepts');
@@ -409,11 +539,12 @@ test('tapping a pillar puts its total, concepts and score explanation in one cue
   assert.match(card.text, /Building/);
   assert.deepEqual(card.scoreLabels, ['Purpose: 50 out of 100']);
   assert.match(card.text, /Concept scores/);
-  assert.deepEqual(card.buttons, [
+  assert.deepEqual(card.buttons.filter(label => /Get guidance$|View check-ins$/.test(label)), [
     'Values: On track, 100 out of 100. Get guidance',
     'Contribution: Needs attention, 0 out of 100. Get guidance',
   ]);
-  assert.ok(card.buttonClasses.every(className => !className.split(' ').includes('border') && !/\brounded-/.test(className)));
+  assert.ok(card.buttonItems.filter(button => /Get guidance$|View check-ins$/.test(button.label))
+    .every(({ className }) => !className.split(' ').includes('border') && !/\brounded-/.test(className)));
   assert.deepEqual(card.summaries, ['How this score is made']);
   assert.match(card.text, /Pillar total/);
   assert.match(card.text, /An average of recorded answers/);

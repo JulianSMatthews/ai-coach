@@ -1,5 +1,6 @@
 """Insight assistance uses real tracker scores for the week through its cutoff."""
 import unittest
+import copy
 from dataclasses import replace
 from datetime import date, timedelta
 from unittest.mock import patch
@@ -159,7 +160,7 @@ class WeeklyInsightEntriesTests(unittest.TestCase):
         item = result["available_concepts"][0]
         self.assertEqual(item["concept_key"], "emotional_awareness")
         self.assertEqual(item["score"], 50)
-        self.assertEqual(item["anchor_date"], self.today.isoformat())
+        self.assertEqual(item["anchor_date"], (self.today - timedelta(days=1)).isoformat())
         self.assertNotIn("reason", item)
         self.assertNotIn("latest_value", item)
         self.assertNotIn("guidance", item)
@@ -177,17 +178,88 @@ class WeeklyInsightEntriesTests(unittest.TestCase):
         self.assertEqual(result["review"]["off_track_count"], 0)
         self.assertEqual(result["available_concepts"], [])
 
-    def test_monday_has_no_carryover_from_previous_week(self):
+    def test_monday_reviews_previous_week_until_a_new_checkin_is_recorded(self):
         self.today = date(2026, 11, 23)
         for concept in tracker.PILLAR_TRACKER_CONFIG["reflection"]:
             self.save(concept.concept_key, self.today - timedelta(days=1), 0)
         result = insight.get_coach_insight(1)
+        self.assertEqual(result["insight_date"], "2026-11-22")
+        self.assertEqual(result["review"]["week_start_date"], "2026-11-16")
+        self.assertEqual(result["review"]["through_date"], "2026-11-22")
+        self.assertEqual(result["review"]["unlogged_count"], 0)
+        self.assertEqual(result["review"]["off_track_count"], 3)
+        self.assertEqual(result["review"]["evidence_start_date"], "2026-11-22")
+        self.assertTrue(all(item["anchor_date"] == "2026-11-22" for item in result["available_concepts"]))
+
+        # One new answer is sufficient; unfinished concepts remain unlogged.
+        self.save("emotional_awareness", self.today, 0)
+        current = insight.get_coach_insight(1)
+        self.assertEqual(current["insight_date"], "2026-11-23")
+        self.assertEqual(current["review"]["week_start_date"], "2026-11-23")
+        self.assertEqual(current["review"]["through_date"], "2026-11-23")
+        self.assertEqual(current["review"]["unlogged_count"], 2)
+        self.assertEqual([item["concept_key"] for item in current["available_concepts"]], ["emotional_awareness"])
+
+    def test_fallback_ignores_blank_other_member_inactive_pillar_and_future_answers(self):
+        self.today = date(2026, 11, 23)
+        self.save("emotional_awareness", self.today - timedelta(days=1), 0)
+        self.save("emotional_awareness", self.today, None)
+        self.save("emotional_awareness", self.today, 3, user_id=2)
+        self.save("values_alignment", self.today, 0, pillar="purpose")
+        self.save("mindfulness_presence", self.today + timedelta(days=1), 0)
+        result = insight.get_coach_insight(1)
+        self.assertEqual(result["review"]["through_date"], "2026-11-22")
+        self.assertEqual([item["concept_key"] for item in result["available_concepts"]], ["emotional_awareness"])
+
+    def test_not_applicable_answer_today_prevents_fallback(self):
+        self.today = date(2026, 11, 23)
+        self.active = ["resilience"]
+        self.save("adaptability", self.today - timedelta(days=1), 0, pillar="resilience")
+        self.save("emotional_regulation", self.today, None, pillar="resilience")
+        self.save("adaptability", self.today, -1, pillar="resilience")
+        result = insight.get_coach_insight(1)
+        self.assertEqual(result["review"]["through_date"], "2026-11-23")
+        self.assertEqual(result["review"]["not_applicable_count"], 1)
+        self.assertEqual(result["available_concepts"], [])
+
+    def test_explicit_anchor_does_not_fall_back_without_answers_on_that_day(self):
+        self.today = date(2026, 11, 23)
+        self.save("emotional_awareness", self.today - timedelta(days=1), 0)
+        result = insight.get_coach_insight(1, anchor=self.today)
         self.assertEqual(result["review"]["week_start_date"], "2026-11-23")
         self.assertEqual(result["review"]["through_date"], "2026-11-23")
         self.assertEqual(result["review"]["unlogged_count"], 3)
-        self.assertEqual(result["review"]["off_track_count"], 0)
-        self.assertIsNone(result["review"]["evidence_start_date"])
         self.assertEqual(result["available_concepts"], [])
+
+    def test_private_written_answer_today_prevents_fallback_without_exposing_text(self):
+        self.today = date(2026, 11, 23)
+        self.active = ["purpose"]
+        self.save("values_alignment", self.today - timedelta(days=1), 0, pillar="purpose")
+        self.save("contribution_connection", self.today, 1, pillar="purpose", version=3)
+        result = insight.get_coach_insight(1)
+        self.assertEqual(result["review"]["through_date"], "2026-11-23")
+        self.assertEqual(result["review"]["not_applicable_count"], 1)
+        self.assertEqual(result["available_concepts"], [])
+        self.assertNotIn("Private written contribution", str(result))
+
+    def test_cached_fallback_switches_to_today_after_checkin_and_matches_admin_review(self):
+        self.today = date(2026, 11, 23)
+        self.save("emotional_awareness", self.today - timedelta(days=1), 0)
+        prefs = {}
+        with patch.object(insight, "_get_json_pref", side_effect=lambda user, key: copy.deepcopy(prefs.get((user, key)))), \
+                patch.object(insight, "_set_json_pref", side_effect=lambda user, key, payload: prefs.update({(user, key): copy.deepcopy(payload)})):
+            yesterday = insight.get_or_generate_cached_coach_insight(1)
+            self.assertEqual(yesterday["review"]["through_date"], "2026-11-22")
+            self.assertEqual(insight.get_or_generate_cached_coach_insight(1), yesterday)
+            report = insight.get_insight_selection_report(1)
+            self.assertEqual(report["review"], yesterday["review"])
+            self.assertTrue(report["cache"]["matches_current_selection"])
+
+            self.save("mindfulness_presence", self.today, 0)
+            current = insight.get_or_generate_cached_coach_insight(1)
+            self.assertEqual(current["review"]["through_date"], "2026-11-23")
+            self.assertEqual([item["concept_key"] for item in current["available_concepts"]], ["mindfulness_presence"])
+            self.assertEqual(insight.get_or_generate_cached_coach_insight(1), current)
 
     def test_other_members_inactive_pillars_blank_and_future_entries_do_not_affect_review(self):
         self.save("emotional_awareness", self.today, 3)

@@ -6,14 +6,13 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 const ENV = { API_BASE_URL: 'https://api.example.test/', ADMIN_API_TOKEN: 'never-forward', ADMIN_USER_ID: '1' };
-const VOICES = ['marin', 'cedar', 'coral', 'sage', 'alloy'];
+const VOICES = ['en-GB-SoniaNeural', 'en-GB-LibbyNeural', 'en-GB-RyanNeural'];
 const CONFIG = {
-  voices: VOICES.map(id => ({ id, label: id[0].toUpperCase() + id.slice(1) })),
-  default_voice: 'marin', conversation_available: true, speech_available: true,
+  voices: VOICES.map(id => ({ id, label: `${id.slice(6, -6)} · British English` })),
+  default_voice: 'en-GB-SoniaNeural', conversation_available: true, speech_available: true,
 };
-const ACCENTS = [{ id: 'en-GB', label: 'British English' }, { id: 'en-US', label: 'American English' }];
 const STEP = { pillarKey: 'purpose', conceptKey: 'values_alignment', guidanceGeneratedAt: '2026-12-02T10:00:00.123456Z' };
-const validBody = kind => kind === 'speech' ? { userId: '42', text: 'Choose one small step to try today.', voice: 'marin' } : { userId: '42', steps: [{ ...STEP }] };
+const validBody = kind => kind === 'speech' ? { userId: '42', text: 'Choose one small step to try today.', voice: 'en-GB-SoniaNeural' } : { userId: '42', steps: [{ ...STEP }] };
 const methodFor = kind => kind === 'voice-config' ? 'GET' : 'POST';
 
 function route(kind, fetcher = async () => assert.fail('Invalid request must not reach upstream'), env = ENV) {
@@ -124,44 +123,22 @@ test('speech streams audio with no-store and only forwards the selected supporte
   }
 });
 
-test('speech forwards only a supported accent while keeping provider instructions private', async () => {
-  for (const accent of ['en-GB', 'en-US']) {
-    const response = await route('speech', async (_url, options) => {
-      assert.deepEqual(JSON.parse(options.body), { text: validBody('speech').text, voice: 'marin', accent });
-      assert.equal(options.headers['X-Session-Token'], 'member-session');
-      return upstream('speech');
-    })(request('speech', { body: { ...validBody('speech'), accent, instructions: 'Untrusted pronunciation request', locale: 'private' } }));
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
-  }
-  for (const accent of ['', null, 123, {}, 'en', 'en-AU', 'British', '../en-GB']) {
+test('British voices reject a separate accent so callers cannot request American pronunciation', async () => {
+  for (const accent of ['en-GB', 'en-US', '', null, 123, {}, 'en', 'en-AU', 'British', '../en-GB']) {
     const response = await route('speech')(request('speech', { body: { ...validBody('speech'), accent } }));
     assert.equal(response.status, 400, JSON.stringify(accent));
     assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
   }
 });
 
-test('British and American accent options are bounded public configuration without provider data', async () => {
-  const expected = { ...CONFIG, accents: ACCENTS, default_accent: 'en-GB' };
+test('British voice configuration strips obsolete accent options and provider data', async () => {
   const response = await route('voice-config', async () => Response.json({
-    ...expected, accents: ACCENTS.map(accent => ({ ...accent, instructions: 'PRIVATE INSTRUCTIONS' })),
+    ...CONFIG, accents: [{ id: 'en-US', label: 'American English', instructions: 'PRIVATE INSTRUCTIONS' }], default_accent: 'en-US',
     private_key: 'PRIVATE KEY',
   }))(request('voice-config'));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), expected);
+  assert.deepEqual(await response.json(), CONFIG);
   assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
-  for (const malformed of [
-    { accents: null, default_accent: 'en-GB' }, { accents: [], default_accent: 'en-GB' },
-    { accents: ACCENTS }, { default_accent: 'en-GB' },
-    { accents: ACCENTS, default_accent: 'en-AU' },
-    { accents: [{ id: 'en-GB', label: 'British English' }, { id: 'en-GB', label: 'Duplicate' }], default_accent: 'en-GB' },
-    { accents: [{ id: 'en-AU', label: 'Other accent' }], default_accent: 'en-AU' },
-    { accents: [{ id: 'en-GB', label: '' }], default_accent: 'en-GB' },
-    { accents: [{ id: 'en-GB', label: 'x'.repeat(81) }], default_accent: 'en-GB' },
-    { accents: [{ id: 'en-US', label: 'American English' }], default_accent: 'en-GB' },
-  ]) {
-    assert.equal((await route('voice-config', async () => Response.json({ ...CONFIG, ...malformed }))(request('voice-config'))).status, 502, JSON.stringify(malformed));
-  }
 });
 
 test('invalid member IDs are rejected by every voice endpoint before upstream access', async () => {
@@ -202,7 +179,7 @@ test('speech rejects empty or excessive text and unsupported voices before any s
   const valid = validBody('speech');
   for (const body of [
     {}, { ...valid, text: '' }, { ...valid, text: '   ' }, { ...valid, text: null }, { ...valid, text: 123 }, { ...valid, text: 'x'.repeat(4001) },
-    ...['Arbor', 'arbor', 'unsupported', '', null, 123, '../marin'].map(voice => ({ ...valid, voice })),
+    ...['marin', 'cedar', 'sage', 'en-US-JennyNeural', 'en-AU-NatashaNeural', 'unsupported', '', null, 123, '../en-GB-SoniaNeural'].map(voice => ({ ...valid, voice })),
   ]) {
     const response = await route('speech')(request('speech', { body }));
     assert.equal(response.status, 400, JSON.stringify(body));
@@ -247,8 +224,10 @@ test('malformed successful upstream responses never become dialogue or playable 
   for (const body of [
     {}, { ...CONFIG, default_voice: 'arbor' }, { ...CONFIG, speech_available: 'true' },
     { ...CONFIG, voices: [] }, { ...CONFIG, voices: [{ id: 'arbor', label: 'Arbor' }] },
-    { ...CONFIG, voices: [{ id: 'marin', label: 'Marin' }, { id: 'marin', label: 'Duplicate' }] },
-    { ...CONFIG, voices: [{ id: 'sage', label: 'Sage' }] },
+    { ...CONFIG, voices: [{ id: 'en-GB-SoniaNeural', label: 'Sonia' }, { id: 'en-GB-SoniaNeural', label: 'Duplicate' }] },
+    { ...CONFIG, voices: [{ id: 'en-GB-LibbyNeural', label: 'Libby' }] },
+    { ...CONFIG, voices: [{ id: 'marin', label: 'Marin' }], default_voice: 'marin' },
+    { ...CONFIG, voices: [{ id: 'en-US-JennyNeural', label: 'Jenny' }], default_voice: 'en-US-JennyNeural' },
   ]) {
     assert.equal((await route('voice-config', async () => Response.json(body))(request('voice-config'))).status, 502);
   }

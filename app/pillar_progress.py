@@ -20,6 +20,7 @@ from .prompts import run_llm_prompt
 _PROMPT_VERSION = 2
 _ACTION_WORD_LIMIT = 80
 _ACTION_CHARACTER_LIMIT = 800
+_COACHING_CACHE_PERIOD_LIMIT = 8
 _SCORE_EXPLANATION = (
     "Each recorded day's score averages its scored questions. The pillar score "
     "averages those daily scores so far this week. Missing and not-applicable "
@@ -190,6 +191,15 @@ def _cache_key(pillar_key: str, concept_key: str) -> str:
     return "pillar_progress_coach:" + hashlib.sha256(f"{pillar_key}:{concept_key}".encode()).hexdigest()[:24]
 
 
+def _coaching_cache_records(cached: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read bounded period records, including caches written before history existed."""
+    history = cached.get("history")
+    records = [cached, *(history[:_COACHING_CACHE_PERIOD_LIMIT - 1] if isinstance(history, list) else [])]
+    fields = {"prompt_version", "signature", "concept_snapshot", "result"}
+    return [{key: value for key, value in record.items() if key in fields}
+            for record in records if isinstance(record, dict)]
+
+
 def _read_cache(user_id: int, key: str) -> dict[str, Any]:
     with SessionLocal() as session:
         row = session.query(UserPreference).filter(UserPreference.user_id == int(user_id), UserPreference.key == key).one_or_none()
@@ -244,15 +254,21 @@ def _valid_action(value: Any) -> bool:
     )
 
 
-def get_concept_coaching(user_id: int, pillar_key: str, concept_key: str) -> dict[str, Any]:
+def get_concept_coaching(
+    user_id: int, pillar_key: str, concept_key: str, *, anchor: date | None = None, week_start: date | None = None,
+) -> dict[str, Any]:
     """Generate only after an explicit concept tap; reuse while evidence is unchanged."""
+    if (anchor is None) != (week_start is None):
+        raise ValueError("week_start and through must be supplied together.")
+    if anchor is not None and (anchor > tracker.tracker_today() or tracker.start_of_week(anchor) != week_start):
+        raise ValueError("Choose a completed or current week through a day no later than today.")
     pillar_key = str(pillar_key or "").strip().lower()
     concept_key = str(concept_key or "").strip().lower()
-    progress = get_pillar_progress(int(user_id), _coaching_context=True)
+    progress = get_pillar_progress(int(user_id), anchor=anchor, _coaching_context=True)
     pillar = next((item for item in progress["pillars"] if item["pillar_key"] == pillar_key), None)
     concept = next((item for item in (pillar or {}).get("concepts", []) if item["concept_key"] == concept_key), None)
     if concept is None:
-        raise ValueError("Choose a question from an active pillar in this week's breakdown.")
+        raise ValueError("Choose a question from an active pillar in the selected week's breakdown.")
     if not concept["scored_days_count"]:
         raise ValueError("Record an applicable check-in for this question before requesting coaching.")
     # Deliberately exclude the overall score, other concepts, raw rows and private metadata.
@@ -264,21 +280,23 @@ def get_concept_coaching(user_id: int, pillar_key: str, concept_key: str) -> dic
         cached = _read_cache(int(user_id), key)
     except Exception as exc:
         raise CoachingUnavailableError("Coaching is unavailable right now. Please try this question again shortly.") from exc
-    cached_result = cached.get("result")
     result_metadata = {"pillar_key": pillar_key, "concept_key": concept_key, "concept_label": concept["label"],
                        "week_start": progress["week"]["start"], "through": progress["week"]["through"], "source": "ai"}
     expected_fields = set(result_metadata) | {"generated_at", "cached", "action"}
-    if (
-        cached.get("prompt_version") == _PROMPT_VERSION
-        and cached.get("signature") == signature
-        and isinstance(cached_result, dict)
-        and set(cached_result) == expected_fields
-        and all(cached_result.get(field) == value for field, value in result_metadata.items())
-        and isinstance(cached_result.get("generated_at"), str)
-        and bool(cached_result["generated_at"].strip())
-        and _valid_action(cached_result.get("action"))
-    ):
-        return {**cached_result, "action": cached_result["action"].strip(), "cached": True}
+    records = _coaching_cache_records(cached)
+    for record in records:
+        cached_result = record.get("result")
+        if (
+            record.get("prompt_version") == _PROMPT_VERSION
+            and record.get("signature") == signature
+            and isinstance(cached_result, dict)
+            and set(cached_result) == expected_fields
+            and all(cached_result.get(field) == value for field, value in result_metadata.items())
+            and isinstance(cached_result.get("generated_at"), str)
+            and bool(cached_result["generated_at"].strip())
+            and _valid_action(cached_result.get("action"))
+        ):
+            return {**cached_result, "action": cached_result["action"].strip(), "cached": True}
     try:
         raw = run_llm_prompt(
             _coaching_prompt(context), user_id=int(user_id), touchpoint="pillar_progress_concept_coaching",
@@ -297,9 +315,24 @@ def get_concept_coaching(user_id: int, pillar_key: str, concept_key: str) -> dic
     result = {**result_metadata,
               "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
               "cached": False, "action": parsed["action"].strip()}
+    history = []
+    seen_periods = {(result["week_start"], result["through"])}
+    for record in records:
+        previous = record.get("result")
+        if not isinstance(previous, dict):
+            continue
+        period = (previous.get("week_start"), previous.get("through"))
+        if not all(isinstance(value, str) for value in period) or period in seen_periods:
+            continue
+        seen_periods.add(period)
+        history.append(record)
+    # Keep the newest calendar periods when browsing far back so an active
+    # Insight card remains bookmarkable and available to spoken guidance.
+    history.sort(key=lambda record: (record["result"]["through"], record["result"]["week_start"]), reverse=True)
+    history = history[:_COACHING_CACHE_PERIOD_LIMIT - 1]
     try:
         _write_cache(int(user_id), key, {"prompt_version": _PROMPT_VERSION, "signature": signature,
-                                       "concept_snapshot": context, "result": result})
+                                       "concept_snapshot": context, "result": result, "history": history})
     except Exception as exc:
         raise CoachingUnavailableError("Coaching is unavailable right now. Please try this question again shortly.") from exc
     return result

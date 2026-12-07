@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
-const { harness, STEP, SUMMARY, CONFIG, ACCENT_CONFIG } = require('./helpers/voice-ui-harness.cjs');
+const { harness, STEP, SUMMARY, CONFIG } = require('./helpers/voice-ui-harness.cjs');
 
 const conversations = h => h.calls.filter(call => call.url.endsWith('/conversation'));
 const speeches = h => h.calls.filter(call => call.url.endsWith('/speech'));
@@ -26,22 +26,71 @@ test('the coach exposes only compact icon controls while keeping speech text pri
   assert.equal(h.visibleText(), '');
 });
 
-test('the coach uses the member voice and accent saved in Preferences without offering selectors', async t => {
-  const storage = new Map([['hs_insight_voice:42', 'sage'], ['hs_insight_accent:42', 'en-US']]);
-  const fetcher = async url => url.includes('voice-config') ? ACCENT_CONFIG : url.endsWith('/conversation') ? { text: SUMMARY }
+test('the coach uses the saved British voice and ignores legacy accent settings without offering selectors', async t => {
+  const storage = new Map([['hs_insight_voice:42', 'en-GB-LibbyNeural'], ['hs_insight_accent:42', 'en-US']]);
+  const fetcher = async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY }
     : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } });
   const h = harness({ storage, fetcher }); t.after(() => h.unmount()); await h.flush();
-  assert.deepEqual(JSON.parse(speeches(h)[0].options.body), { userId: '42', text: SUMMARY, voice: 'sage', accent: 'en-US' });
+  assert.deepEqual(JSON.parse(speeches(h)[0].options.body), { userId: '42', text: SUMMARY, voice: 'en-GB-LibbyNeural' });
   assert.equal(h.nodes('select').length, 0);
   assert.equal(h.visibleText(), '');
   h.unmount();
   const other = harness({ storage, fetcher, props: { userId: '43' } }); t.after(() => other.unmount()); await other.flush();
-  assert.equal(JSON.parse(speeches(other)[0].options.body).voice, 'marin');
-  assert.equal(JSON.parse(speeches(other)[0].options.body).accent, 'en-GB');
-  const invalid = new Map([['hs_insight_voice:42', 'PRIVATE TRANSCRIPT'], ['hs_insight_accent:42', 'en-AU']]);
-  const clean = harness({ storage: invalid, fetcher }); t.after(() => clean.unmount()); await clean.flush();
-  assert.equal(JSON.parse(speeches(clean)[0].options.body).voice, 'marin');
-  assert.equal(JSON.parse(speeches(clean)[0].options.body).accent, 'en-GB');
+  assert.deepEqual(JSON.parse(speeches(other)[0].options.body), { userId: '43', text: SUMMARY, voice: 'en-GB-SoniaNeural' });
+  for (const saved of ['marin', 'sage', 'PRIVATE TRANSCRIPT']) {
+    const invalid = new Map([['hs_insight_voice:42', saved], ['hs_insight_accent:42', 'en-US']]);
+    const clean = harness({ storage: invalid, fetcher }); t.after(() => clean.unmount()); await clean.flush();
+    assert.deepEqual(JSON.parse(speeches(clean)[0].options.body), { userId: '42', text: SUMMARY, voice: 'en-GB-SoniaNeural' });
+  }
+});
+
+test('an existing coach session applies changed British voices on explicit replay and ignores obsolete accent choices', async t => {
+  const storage = new Map([['hs_insight_voice:42', 'en-GB-SoniaNeural'], ['hs_insight_accent:42', 'en-US']]);
+  const fetcher = async url => url.includes('voice-config') ? CONFIG : url.endsWith('/conversation') ? { text: SUMMARY }
+    : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } });
+  const h = harness({ storage, fetcher }); t.after(() => h.unmount()); await h.flush();
+  await h.click('Stop coach');
+
+  storage.set('hs_insight_accent:42', 'en-GB');
+  await h.update({});
+  assert.equal(speeches(h).length, 1, 'Changing Preferences in another tab never starts speech');
+  assert.equal(h.audio[0].paused, true);
+  await h.click('Start coach');
+  assert.equal(speeches(h).length, 1, 'An obsolete accent preference does not replace British voice audio');
+
+  for (const [index, voice] of ['en-GB-LibbyNeural', 'en-GB-RyanNeural'].entries()) {
+    await h.click('Stop coach');
+    storage.set('hs_insight_voice:42', voice);
+    await h.update({});
+    assert.equal(speeches(h).length, index + 1);
+    await h.click('Start coach');
+    assert.equal(speeches(h).length, index + 2);
+    assert.deepEqual(JSON.parse(speeches(h).at(-1).options.body), { userId: '42', text: SUMMARY, voice });
+    assert.ok(h.revoked.includes(h.created[index].value), 'The previous voice audio is released');
+  }
+  assert.equal(conversations(h).length, 1, 'Changing voices does not regenerate the advice');
+  await h.click('Stop coach'); await h.click('Start coach');
+  assert.equal(speeches(h).length, 3, 'An unchanged voice still reuses the prepared audio');
+});
+
+test('replay respects server availability and never sends obsolete voice or accent values', async t => {
+  const settings = { ...CONFIG, voices: CONFIG.voices.filter(voice => voice.id !== 'en-GB-RyanNeural') };
+  const storage = new Map();
+  const h = harness({ storage, fetcher: async url => url.includes('voice-config') ? settings : url.endsWith('/conversation') ? { text: SUMMARY }
+    : new Response(new Uint8Array([73, 68, 51]), { headers: { 'Content-Type': 'audio/mpeg' } }) });
+  t.after(() => h.unmount()); await h.flush(); await h.click('Stop coach');
+  storage.set('hs_insight_voice:42', 'en-GB-LibbyNeural');
+  storage.set('hs_insight_accent:42', 'en-US');
+  await h.click('Start coach');
+  assert.deepEqual(JSON.parse(speeches(h).at(-1).options.body), { userId: '42', text: SUMMARY, voice: 'en-GB-LibbyNeural' });
+  await h.click('Stop coach');
+  storage.set('hs_insight_voice:42', 'en-GB-RyanNeural');
+  await h.click('Start coach');
+  assert.equal(JSON.parse(speeches(h).at(-1).options.body).voice, 'en-GB-SoniaNeural', 'An unavailable British voice falls back to the server default');
+  await h.click('Stop coach');
+  storage.set('hs_insight_voice:42', 'cedar');
+  await h.click('Start coach');
+  assert.equal(speeches(h).length, 3, 'Obsolete saved voices resolve to Sonia and reuse its prepared audio');
 });
 
 test('the coach controls remain inline without adding a white card or modal surface', async t => {
@@ -109,10 +158,10 @@ test('starting the coach combines existing step references, speaks once and neve
   assert.equal(body.userId, '42');
   assert.deepEqual(body.steps, [{ pillarKey: STEP.pillarKey, conceptKey: STEP.conceptKey, guidanceGeneratedAt: STEP.guidanceGeneratedAt }]);
   assert.equal(speeches(h).length, 1);
-  assert.equal(JSON.parse(speeches(h)[0].options.body).voice, 'marin');
+  assert.equal(JSON.parse(speeches(h)[0].options.body).voice, 'en-GB-SoniaNeural');
   assert.equal(h.audio[0].playCalls, 1);
   assert.equal(h.dictation.starts, 0);
-  assert.equal(JSON.parse(speeches(h)[0].options.body).accent, undefined, 'Legacy configuration retains the original speech request shape');
+  assert.equal(JSON.parse(speeches(h)[0].options.body).accent, undefined, 'The selected British voice determines its locale without an accent field');
   assert.equal(h.visibleText(), '');
   assert.doesNotMatch(h.text(), /Let.s bring it together/);
   assert.equal(h.field('Stop coach')['aria-pressed'], true);

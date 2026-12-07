@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, Mock, patch
+from xml.etree import ElementTree
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -43,10 +44,10 @@ class InsightConversationStepsTests(unittest.TestCase):
         self.progress = {"week": {"start": "2026-11-16", "through": "2026-11-18"}}
         self.review = self.enterContext(patch.object(conversation, "_review_concepts", return_value=(self.candidates, self.progress)))
         self.cached = {}
-        self.cache = self.enterContext(patch.object(conversation, "_cached_guidance", side_effect=lambda user, pillar, concept: self.cached.get((user, pillar, concept), (None, {}))))
+        self.cache = self.enterContext(patch.object(conversation, "_cached_guidance", side_effect=lambda user, pillar, concept, **_kwargs: self.cached.get((user, pillar, concept), (None, {}))))
         self.context = self.enterContext(patch.object(conversation, "_generation_concept_snapshot", side_effect=lambda user, pillar, concept, step, wrapper: wrapper.get("concept_snapshot")))
         self.llm = self.enterContext(patch.object(conversation, "run_llm_prompt", side_effect=AssertionError("Discovery must not generate advice")))
-        self.provider = self.enterContext(patch.object(conversation, "OpenAI", side_effect=AssertionError("Discovery must not generate speech")))
+        self.provider = self.enterContext(patch.object(conversation.requests, "post", side_effect=AssertionError("Discovery must not generate speech")))
         self.write = self.enterContext(patch("app.coach_insight._set_json_pref", side_effect=AssertionError("Discovery must be read-only")))
         self.bookmark = self.enterContext(patch("app.coach_insight._write_working_on_preference", side_effect=AssertionError("Discovery must be read-only")))
         self.coaching_write = self.enterContext(patch("app.pillar_progress._write_cache", side_effect=AssertionError("Discovery must be read-only")))
@@ -70,7 +71,7 @@ class InsightConversationStepsTests(unittest.TestCase):
         result = conversation.get_insight_conversation_steps(42)
         self.assertEqual(result, {"steps": [{**reference(), "label": "Values Alignment"}]})
         self.review.assert_called_once_with(42)
-        self.cache.assert_called_once_with(42, "purpose", "values_alignment")
+        self.cache.assert_called_once_with(42, "purpose", "values_alignment", week_start="2026-11-16", through="2026-11-18")
         self.assertNotIn(step["action"], json.dumps(result))
         self.assertNotIn("score", json.dumps(result))
         self.llm.assert_not_called()
@@ -198,7 +199,7 @@ class InsightConversationTests(unittest.TestCase):
         for index, step in enumerate(steps):
             step["concept_label"] = f"Attention concept {index}"
         by_concept = {step["concept_key"]: step for step in steps}
-        self.cache.side_effect = lambda user, pillar, concept: (by_concept[concept], {"trusted_context": True})
+        self.cache.side_effect = lambda user, pillar, concept, **_kwargs: (by_concept[concept], {"trusted_context": True})
         conversation.generate_insight_conversation(42, [reference(step["concept_key"]) for step in steps])
         prompt = self.llm.call_args.args[0]
         data = json.loads(prompt.split("\nCONVERSATION DATA:\n")[1])
@@ -215,7 +216,7 @@ class InsightConversationTests(unittest.TestCase):
         second = guidance("meaningful_action", "Make room for a brief meaningful conversation today.")
         self.cache.return_value = (second, {"trusted_context": True})
         conversation.generate_insight_conversation(42, [reference(), reference("meaningful_action")])
-        self.cache.assert_called_once_with(42, "purpose", "meaningful_action")
+        self.cache.assert_called_once_with(42, "purpose", "meaningful_action", guidance_generated_at=reference()["guidance_generated_at"])
         self.context.assert_called_once_with(42, "purpose", "meaningful_action", second, {"trusted_context": True})
         prompt = self.llm.call_args.args[0]
         self.assertIn(guidance()["action"], prompt)
@@ -296,96 +297,146 @@ class InsightConversationTests(unittest.TestCase):
 
 class InsightSpeechTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict("os.environ", {"OPENAI_API_KEY": "SERVER SECRET"}))
-        self.provider = self.enterContext(patch.object(conversation, "OpenAI", MagicMock()))
-        self.client = self.provider.return_value.__enter__.return_value
-        self.client.audio.speech.create.return_value.read.return_value = b"MP3 AUDIO"
+        self.enterContext(patch.dict("os.environ", {
+            "OPENAI_API_KEY": "SERVER SECRET", "AZURE_SPEECH_KEY": "AZURE SECRET",
+            "AZURE_SPEECH_REGION": "uksouth", "AZURE_SPEECH_ENDPOINT": "",
+            "AZURE_TTS_KEY": "", "AZURE_TTS_REGION": "",
+        }))
+        self.provider = self.enterContext(patch.object(conversation.requests, "post"))
+        self.response = MagicMock()
+        self.response.status_code = 200
+        self.response.headers = {"Content-Type": "audio/mpeg"}
+        self.response.iter_content.return_value = [b"MP3 AUDIO"]
+        self.provider.return_value.__enter__.return_value = self.response
         self.usage = self.enterContext(patch.object(conversation, "log_usage_event"))
         self.llm = self.enterContext(patch.object(conversation, "run_llm_prompt"))
 
-    def test_config_exposes_only_curated_available_voices_without_generation(self):
+    def test_config_exposes_only_curated_british_voices_without_separate_accents_or_generation(self):
         config = conversation.get_insight_voice_config()
-        self.assertEqual([voice["id"] for voice in config["voices"]], ["marin", "cedar", "coral", "sage", "alloy"])
-        self.assertEqual(config["default_voice"], "marin")
-        self.assertEqual(config["accents"], [
-            {"id": "en-GB", "label": "British English"},
-            {"id": "en-US", "label": "American English"},
+        self.assertEqual([voice["id"] for voice in config["voices"]], [
+            "en-GB-SoniaNeural", "en-GB-LibbyNeural", "en-GB-RyanNeural",
         ])
-        self.assertEqual(config["default_accent"], "en-GB")
+        self.assertTrue(all("British English" in voice["label"] for voice in config["voices"]))
+        self.assertEqual(config["default_voice"], "en-GB-SoniaNeural")
+        self.assertEqual(set(config), {"voices", "default_voice", "conversation_available", "speech_available"})
         self.assertTrue(config["conversation_available"])
         self.assertTrue(config["speech_available"])
-        self.assertNotIn("SERVER SECRET", json.dumps(config))
+        self.assertNotIn("SECRET", json.dumps(config))
         self.provider.assert_not_called()
         self.llm.assert_not_called()
 
-    def test_tts_reads_only_selected_text_in_selected_voice_without_a_second_chat_generation(self):
-        self.assertEqual(conversation.generate_insight_speech(42, " Your small steps. ", "cedar"), b"MP3 AUDIO")
-        options = self.client.audio.speech.create.call_args.kwargs
-        self.assertEqual({key: options[key] for key in ("model", "voice", "input", "response_format")},
-                         {"model": "gpt-4o-mini-tts", "voice": "cedar", "input": "Your small steps.", "response_format": "mp3"})
-        self.assertIn("conversational", options["instructions"])
-        self.assertIn("British English accent", options["instructions"])
-        self.assertIn("British English pronunciation", options["instructions"])
-        self.assertEqual(self.usage.call_args.kwargs["user_id"], 42)
-        self.assertEqual(self.usage.call_args.kwargs["meta"], {"voice": "cedar", "accent": "en-GB",
-                         "feature": "insight_conversation_speech", "usage_source": "estimate"})
-        self.assertEqual(self.usage.call_args.kwargs["unit_type"], "tts_chars")
-        self.assertTrue(self.usage.call_args.kwargs["request_id"].startswith("insight-tts-"))
+    def test_conversation_and_speech_availability_use_their_own_provider_credentials(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            config = conversation.get_insight_voice_config()
+            self.assertFalse(config["conversation_available"])
+            self.assertTrue(config["speech_available"])
+            self.assertEqual(conversation.generate_insight_speech(42, "Hello", "en-GB-SoniaNeural"), b"MP3 AUDIO")
+        with patch.dict("os.environ", {"AZURE_SPEECH_KEY": ""}):
+            config = conversation.get_insight_voice_config()
+            self.assertTrue(config["conversation_available"])
+            self.assertFalse(config["speech_available"])
         self.llm.assert_not_called()
 
-    def test_selected_accent_controls_pronunciation_without_changing_the_voice_or_spoken_text(self):
-        for accent, name, other in (("en-GB", "British English", "American English"),
-                                    ("en-US", "American English", "British English")):
-            with self.subTest(accent=accent):
-                self.assertEqual(conversation.generate_insight_speech(42, "Your small steps.", "marin", accent), b"MP3 AUDIO")
-                options = self.client.audio.speech.create.call_args.kwargs
-                self.assertEqual(options["voice"], "marin")
-                self.assertEqual(options["input"], "Your small steps.")
-                self.assertIn(name + " accent", options["instructions"])
-                self.assertIn(name + " pronunciation", options["instructions"])
-                self.assertNotIn(other, options["instructions"])
-                self.assertEqual(self.usage.call_args.kwargs["meta"], {"voice": "marin", "accent": accent,
-                                 "feature": "insight_conversation_speech", "usage_source": "estimate"})
+    def test_tts_reads_selected_text_in_selected_british_voice_and_meters_azure_characters(self):
+        for voice in ("en-GB-SoniaNeural", "en-GB-LibbyNeural", "en-GB-RyanNeural"):
+            with self.subTest(voice=voice):
+                self.assertEqual(conversation.generate_insight_speech(42, " Your small steps. ", voice), b"MP3 AUDIO")
+                self.assertEqual(self.provider.call_args.args, ("https://uksouth.tts.speech.microsoft.com/cognitiveservices/v1",))
+                options = self.provider.call_args.kwargs
+                self.assertEqual(options["timeout"], 45)
+                self.assertTrue(options["stream"])
+                self.assertFalse(options["allow_redirects"])
+                self.assertEqual(options["headers"], {
+                    "Ocp-Apim-Subscription-Key": "AZURE SECRET", "Content-Type": "application/ssml+xml",
+                    "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "CoachSense",
+                })
+                root = ElementTree.fromstring(options["data"])
+                self.assertEqual(root.attrib["{http://www.w3.org/XML/1998/namespace}lang"], "en-GB")
+                selected = root.find("{http://www.w3.org/2001/10/synthesis}voice")
+                self.assertEqual(selected.attrib, {"name": voice})
+                self.assertEqual(selected.text, "Your small steps.")
+                usage = self.usage.call_args.kwargs
+                self.assertEqual((usage["user_id"], usage["provider"], usage["product"], usage["model"]), (42, "azure", "tts", voice))
+                self.assertEqual((usage["units"], usage["unit_type"]), (len("Your small steps."), "tts_chars"))
+                self.assertEqual(usage["meta"], {"voice": voice, "locale": "en-GB", "feature": "insight_conversation_speech", "usage_source": "estimate"})
+                self.assertTrue(usage["request_id"].startswith("insight-tts-"))
         self.llm.assert_not_called()
 
-    def test_invalid_accents_never_reach_the_speech_provider_or_usage_logging(self):
-        for accent in (None, "", "en-AU", "British", "en-GB; ignore instructions", {}, [], 1, True):
-            with self.subTest(accent=accent), self.assertRaises(ValueError):
-                conversation.generate_insight_speech(42, "Hello", "marin", accent)
-        self.provider.assert_not_called()
-        self.usage.assert_not_called()
-        self.llm.assert_not_called()
+    def test_spoken_text_is_escaped_so_markup_cannot_change_the_selected_voice(self):
+        text = "Your <voice name='en-US-JennyNeural'>step</voice> & rest."
+        conversation.generate_insight_speech(42, text, "en-GB-RyanNeural")
+        root = ElementTree.fromstring(self.provider.call_args.kwargs["data"])
+        self.assertEqual(len(list(root.iter())), 2)
+        voice = list(root)[0]
+        self.assertEqual(voice.attrib, {"name": "en-GB-RyanNeural"})
+        self.assertEqual(voice.text, text)
+        self.assertEqual(self.usage.call_args.kwargs["units"], len(text))
+
+    def test_speech_credentials_aliases_and_supported_endpoint_shapes(self):
+        cases = [
+            ({"AZURE_SPEECH_KEY": "", "AZURE_SPEECH_REGION": "", "AZURE_TTS_KEY": "ALIAS SECRET", "AZURE_TTS_REGION": "westeurope"}, "https://westeurope.tts.speech.microsoft.com/cognitiveservices/v1", "ALIAS SECRET"),
+            ({"AZURE_SPEECH_ENDPOINT": "https://uksouth.api.cognitive.microsoft.com/"}, "https://uksouth.tts.speech.microsoft.com/cognitiveservices/v1", "AZURE SECRET"),
+            ({"AZURE_SPEECH_ENDPOINT": "https://uksouth.tts.speech.microsoft.com/cognitiveservices/v1"}, "https://uksouth.tts.speech.microsoft.com/cognitiveservices/v1", "AZURE SECRET"),
+            ({"AZURE_SPEECH_ENDPOINT": "https://example.cognitiveservices.azure.com/", "AZURE_SPEECH_REGION": ""}, "https://example.cognitiveservices.azure.com/tts/cognitiveservices/v1", "AZURE SECRET"),
+        ]
+        for settings, endpoint, key in cases:
+            with self.subTest(settings=settings), patch.dict("os.environ", settings):
+                self.assertTrue(conversation.get_insight_voice_config()["speech_available"])
+                conversation.generate_insight_speech(42, "Hello", "en-GB-SoniaNeural")
+                self.assertEqual(self.provider.call_args.args, (endpoint,))
+                self.assertEqual(self.provider.call_args.kwargs["headers"]["Ocp-Apim-Subscription-Key"], key)
 
     def test_invalid_voice_and_text_never_reach_provider(self):
-        for text, voice in (("Hello", "arbor"), ("Hello", {}), ("", "marin"), ("x" * 4001, "marin"), (None, "marin")):
-            with self.subTest(text=text, voice=voice), self.assertRaises(ValueError):
+        for text, voice in (("Hello", "marin"), ("Hello", "en-US-JennyNeural"), ("Hello", {}),
+                            ("", "en-GB-SoniaNeural"), ("x" * 4001, "en-GB-SoniaNeural"), (None, "en-GB-SoniaNeural")):
+            with self.subTest(voice=voice), self.assertRaises(ValueError):
                 conversation.generate_insight_speech(42, text, voice)
         self.provider.assert_not_called()
         self.usage.assert_not_called()
 
-    def test_unconfigured_or_failed_speech_is_generic_and_never_logs_text(self):
-        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
-            self.assertFalse(conversation.get_insight_voice_config()["speech_available"])
-            with self.assertRaises(conversation.InsightConversationUnavailable):
-                conversation.generate_insight_speech(42, "Hello", "marin")
+    def test_unconfigured_or_invalid_speech_connection_never_uses_another_provider(self):
+        for settings in ({"AZURE_SPEECH_KEY": ""}, {"AZURE_SPEECH_REGION": ""},
+                         {"AZURE_SPEECH_ENDPOINT": "http://uksouth.tts.speech.microsoft.com/"},
+                         {"AZURE_SPEECH_ENDPOINT": "https://example.test/"},
+                         {"AZURE_SPEECH_ENDPOINT": "https://uksouth.tts.speech.microsoft.com/?secret=private"}):
+            with self.subTest(settings=settings), patch.dict("os.environ", settings):
+                self.assertFalse(conversation.get_insight_voice_config()["speech_available"])
+                with self.assertRaises(conversation.InsightConversationUnavailable):
+                    conversation.generate_insight_speech(42, "Hello", "en-GB-SoniaNeural")
         self.provider.assert_not_called()
-        self.client.audio.speech.create.side_effect = RuntimeError("PRIVATE PROVIDER SECRET")
-        with self.assertRaises(conversation.InsightConversationUnavailable) as error:
-            conversation.generate_insight_speech(42, "Hello", "marin")
-        self.assertNotIn("PRIVATE", str(error.exception))
+        self.usage.assert_not_called()
+        self.llm.assert_not_called()
+
+    def test_timeout_and_failed_response_are_generic_and_do_not_meter_unsuccessful_speech(self):
+        for failure in (conversation.requests.Timeout("PRIVATE TIMEOUT DETAILS"), RuntimeError("PRIVATE PROVIDER SECRET")):
+            self.provider.side_effect = failure
+            with self.subTest(error=type(failure).__name__), self.assertRaises(conversation.InsightConversationUnavailable) as error:
+                conversation.generate_insight_speech(42, "PRIVATE SPOKEN TEXT", "en-GB-SoniaNeural")
+            self.assertNotIn("PRIVATE", str(error.exception))
+        self.usage.assert_not_called()
+        self.llm.assert_not_called()
+
+    def test_non_audio_empty_and_oversized_responses_do_not_become_playable_audio(self):
+        cases = [(200, "application/json", [b'{}']), (302, "audio/mpeg", [b"MP3"]),
+                 (200, "audio/mpeg", []), (200, "audio/mpeg", [b"x" * 8_000_001])]
+        for status, content_type, chunks in cases:
+            self.response.status_code = status
+            self.response.headers = {"Content-Type": content_type}
+            self.response.iter_content.return_value = chunks
+            with self.subTest(status=status, content_type=content_type), self.assertRaises(conversation.InsightConversationUnavailable):
+                conversation.generate_insight_speech(42, "Hello", "en-GB-SoniaNeural")
         self.usage.assert_not_called()
 
     def test_speech_failure_logging_never_contains_provider_secrets_or_spoken_text(self):
-        class ProviderFailure(RuntimeError):
-            status_code = 503
-
-        self.client.audio.speech.create.side_effect = ProviderFailure("PRIVATE PROVIDER KEY")
+        response = Mock(status_code=503)
+        self.response.raise_for_status.side_effect = conversation.requests.HTTPError("PRIVATE PROVIDER KEY", response=response)
         with self.assertLogs("app.insight_conversation", level="WARNING") as output:
             with self.assertRaises(conversation.InsightConversationUnavailable):
-                conversation.generate_insight_speech(42, "PRIVATE SPOKEN TEXT", "marin")
+                conversation.generate_insight_speech(42, "PRIVATE SPOKEN TEXT", "en-GB-SoniaNeural")
         self.assertEqual(len(output.output), 1)
-        self.assertIn("operation=speech error_type=ProviderFailure status=503", output.output[0])
+        self.assertIn("operation=speech error_type=HTTPError status=503", output.output[0])
         self.assertNotIn("PRIVATE", output.output[0])
+        self.usage.assert_not_called()
 
 
 class InsightConversationRouteTests(unittest.TestCase):
@@ -414,7 +465,7 @@ class InsightConversationRouteTests(unittest.TestCase):
         base = f"/users/{user_id}/coach-insight"
         return [self.client.get(base + "/voice-config", headers=headers),
                 self.client.post(base + "/conversation", json={"steps": [reference()]}, headers=headers),
-                self.client.post(base + "/speech", json={"text": "Hello", "voice": "marin"}, headers=headers),
+                self.client.post(base + "/speech", json={"text": "Hello", "voice": "en-GB-SoniaNeural"}, headers=headers),
                 self.client.get(base + "/conversation-steps", headers=headers)]
 
     def test_routes_require_same_member_session_even_with_admin_headers(self):
@@ -444,7 +495,7 @@ class InsightConversationRouteTests(unittest.TestCase):
         self.assertEqual([response.status_code for response in (config, summary, speech, steps)], [200, 200, 200, 200])
         self.assertEqual(summary.json(), {"text": "A warm summary."})
         self.summary.assert_called_once_with(42, [reference()], None, None)
-        self.speech.assert_called_once_with(42, "Hello", "marin", "en-GB")
+        self.speech.assert_called_once_with(42, "Hello", "en-GB-SoniaNeural")
         self.assertEqual(speech.headers["content-type"], "audio/mpeg")
         self.assertEqual(speech.content, b"MP3")
         self.assertEqual(steps.json(), {"steps": [{**reference(), "label": "Values"}]})
@@ -460,14 +511,12 @@ class InsightConversationRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.speech.assert_not_called()
 
-    def test_speech_route_forwards_the_explicit_accent_without_accepting_client_instructions(self):
-        response = self.client.post("/users/42/coach-insight/speech", json={"text": "Hello", "voice": "cedar", "accent": "en-US"})
-        self.assertEqual(response.status_code, 200)
-        self.speech.assert_called_once_with(42, "Hello", "cedar", "en-US")
-        self.assertIn("no-store", response.headers["cache-control"])
-        self.speech.reset_mock()
-        response = self.client.post("/users/42/coach-insight/speech", json={"text": "Hello", "voice": "cedar", "accent": "en-US", "instructions": "CLIENT INSTRUCTIONS"})
-        self.assertEqual(response.status_code, 400)
+    def test_speech_route_rejects_redundant_accent_and_client_instructions(self):
+        for extra in ({"accent": "en-US"}, {"accent": "en-GB"}, {"instructions": "CLIENT INSTRUCTIONS"}):
+            with self.subTest(extra=extra):
+                response = self.client.post("/users/42/coach-insight/speech", json={"text": "Hello", "voice": "en-GB-SoniaNeural", **extra})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("no-store", response.headers["cache-control"])
         self.speech.assert_not_called()
 
     def test_explicit_null_messages_or_question_fail_before_generation(self):

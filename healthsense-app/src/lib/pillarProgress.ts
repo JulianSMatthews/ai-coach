@@ -110,6 +110,12 @@ export function progressWeekLabel(start: string, through: string): string {
   return start === through ? format(start) : `${format(start)} – ${format(through)}`;
 }
 
+export function progressDateOffset(value: string, days: number): string {
+  const date = new Date(`${value}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 type ConceptGuidanceSelection = {
   userId: string;
   pillarKey: string;
@@ -187,6 +193,8 @@ async function fetchConceptGuidance(selection: ConceptGuidanceSelection, fetcher
       userId: selection.userId,
       pillarKey: selection.pillarKey,
       conceptKey: selection.conceptKey,
+      weekStart: selection.weekStart,
+      through: selection.through,
     }),
     cache: "no-store",
     signal: selection.signal,

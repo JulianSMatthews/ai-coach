@@ -18,7 +18,7 @@ from .pillar_config import pillar_label
 _PILLAR_ORDER = ("reflection", "purpose", "resilience", "recovery", "nutrition", "training")
 _INTRO_SOURCE_TYPES = ("app_intro", "assessment_intro")
 _INSIGHT_CACHE_KEY = "coach_home_insight_cache"
-_INSIGHT_REVIEW_VERSION = 11
+_INSIGHT_REVIEW_VERSION = 12
 _INSIGHT_FOCUS_LIMIT = 6
 _WORKING_ON_PREF_PREFIX = "insight_working_on:"
 _SNAPSHOT_VERSION = 1
@@ -113,8 +113,20 @@ def _concept_candidate(
 
 
 def _review_concepts(user_id: int, anchor: date | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    through = min(anchor or tracker_today(), tracker_today())
+    today = tracker_today()
+    through = min(anchor or today, today)
     progress = get_pillar_progress(int(user_id), anchor=through, _coaching_context=True)
+    if anchor is None and not any(
+        isinstance(day, dict) and day.get("date") == today.isoformat()
+        and (day.get("value_label") is not None or day.get("not_applicable"))
+        for pillar in progress.get("pillars") or [] if isinstance(pillar, dict)
+        for concept in pillar.get("concepts") or [] if isinstance(concept, dict)
+        for day in concept.get("days") or []
+    ):
+        # Keep yesterday's review available until the member records a new
+        # answer, including across the Monday boundary into a new tracker week.
+        through = today - timedelta(days=1)
+        progress = get_pillar_progress(int(user_id), anchor=through, _coaching_context=True)
     candidates = [
         _concept_candidate(pillar, concept, anchor=through)
         for pillar in progress.get("pillars") or []
@@ -397,8 +409,8 @@ def get_coach_insight(
     anchor: date | None = None,
     concept_key: str | None = None,
 ) -> dict[str, Any]:
-    candidates, _ = _review_concepts(int(user_id), anchor)
-    return _build_insight_result(int(user_id), candidates, anchor=anchor, concept_key=concept_key)
+    candidates, progress = _review_concepts(int(user_id), anchor)
+    return _build_insight_result(int(user_id), candidates, anchor=date.fromisoformat(progress["week"]["through"]), concept_key=concept_key)
 
 
 def _get_json_pref(user_id: int, key: str) -> dict[str, Any] | None:
@@ -506,14 +518,25 @@ def _saved_snapshot(preference: dict[str, Any]) -> dict[str, Any] | None:
     return {**snapshot, "is_selected": False, "is_working_on": True}
 
 
-def _cached_guidance(user_id: int, pillar_key: str, concept_key: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    from .pillar_progress import _cache_key, _PROMPT_VERSION
+def _cached_guidance(
+    user_id: int, pillar_key: str, concept_key: str, *, guidance_generated_at: str | None = None,
+    week_start: str | None = None, through: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    from .pillar_progress import _cache_key, _coaching_cache_records, _PROMPT_VERSION
 
     cached = _get_json_pref(int(user_id), _cache_key(pillar_key, concept_key)) or {}
-    result = cached.get("result")
-    if cached.get("prompt_version") != _PROMPT_VERSION or not _valid_saved_guidance(result, pillar_key, concept_key):
-        return None, cached
-    return dict(result), cached
+    for record in _coaching_cache_records(cached):
+        result = record.get("result")
+        if record.get("prompt_version") != _PROMPT_VERSION or not _valid_saved_guidance(result, pillar_key, concept_key):
+            continue
+        if guidance_generated_at is not None and result["generated_at"] != guidance_generated_at:
+            continue
+        if week_start is not None and result["week_start"] != week_start:
+            continue
+        if through is not None and result["through"] != through:
+            continue
+        return dict(result), record
+    return None, cached
 
 
 def _generation_concept_snapshot(
@@ -548,9 +571,14 @@ def _bookmark_snapshot(
     user_id: int, candidate: dict[str, Any], progress: dict[str, Any], guidance_generated_at: str | None,
 ) -> dict[str, Any]:
     pillar_key, concept_key = candidate["pillar_key"], candidate["concept_key"]
-    guidance, cached = _cached_guidance(int(user_id), pillar_key, concept_key)
     if guidance_generated_at is not None and (not isinstance(guidance_generated_at, str) or not guidance_generated_at.strip()):
         raise ValueError("Choose a generated small step before saving this concept.")
+    period = progress.get("week") or {}
+    guidance, cached = _cached_guidance(
+        int(user_id), pillar_key, concept_key,
+        **({"guidance_generated_at": guidance_generated_at} if guidance_generated_at is not None else
+           {"week_start": period.get("start"), "through": period.get("through")}),
+    )
     if guidance_generated_at is not None and (guidance is None or guidance.get("generated_at") != guidance_generated_at):
         raise ValueError("This small step has changed. Refresh insights and select the card again before saving.")
     context = _generation_concept_snapshot(int(user_id), pillar_key, concept_key, guidance, cached) if guidance else None
@@ -663,7 +691,7 @@ def set_concept_working_on(
     keys = _working_on_concept_keys(int(user_id))
     for candidate in candidates:
         candidate["is_working_on"] = _concept_identity(candidate) in keys
-    return _build_insight_result(int(user_id), candidates)
+    return _build_insight_result(int(user_id), candidates, anchor=date.fromisoformat(progress["week"]["through"]))
 
 
 def _review_cache_signature(candidates: list[dict[str, Any]], summary: dict[str, Any]) -> tuple[str, str]:
@@ -713,7 +741,9 @@ def cache_coach_insight(
     )
 
 
-def _cached_selection_matches(result: dict[str, Any], candidates: list[dict[str, Any]], user_id: int) -> bool:
+def _cached_selection_matches(
+    result: dict[str, Any], candidates: list[dict[str, Any]], user_id: int, *, through: date,
+) -> bool:
     """A valid context hash must never preserve an older or truncated ranking."""
     ranked = _lowest_scoring_concepts(candidates)
     expected = [_concept_payload(item, selected=index == 0) for index, item in enumerate(ranked)]
@@ -728,6 +758,9 @@ def _cached_selection_matches(result: dict[str, Any], candidates: list[dict[str,
     }
     return (
         result.get("user_id") == int(user_id)
+        and result.get("insight_date") == through.isoformat()
+        and review.get("through_date") == through.isoformat()
+        and review.get("week_start_date") == (through - timedelta(days=through.weekday())).isoformat()
         and result.get("available_concepts") == expected
         and result.get("working_on_concepts") == working_on
         and review.get("focus_count") == len(expected)
@@ -749,6 +782,7 @@ def get_or_generate_cached_coach_insight(
     if anchor is not None or str(concept_key or "").strip():
         return get_coach_insight(user_id, anchor=anchor, concept_key=concept_key)
     candidates, summary = _review_concepts(int(user_id))
+    through = date.fromisoformat(summary["week"]["through"])
     context_hash, plan_date = _review_cache_signature(candidates, summary)
     if not force and context_hash and plan_date:
         cached = _get_json_pref(int(user_id), _INSIGHT_CACHE_KEY) or {}
@@ -757,10 +791,10 @@ def get_or_generate_cached_coach_insight(
             and str(cached.get("context_hash") or "").strip() == context_hash
             and str(cached.get("plan_date") or "").strip() == plan_date
             and isinstance(cached.get("result"), dict)
-            and _cached_selection_matches(cached["result"], candidates, int(user_id))
+            and _cached_selection_matches(cached["result"], candidates, int(user_id), through=through)
         ):
             return dict(cached.get("result") or {})
-    result = _build_insight_result(int(user_id), candidates, anchor=anchor, concept_key=concept_key)
+    result = _build_insight_result(int(user_id), candidates, anchor=through, concept_key=concept_key)
     cache_coach_insight(
         int(user_id),
         result,
@@ -773,7 +807,8 @@ def get_or_generate_cached_coach_insight(
 def get_insight_selection_report(user_id: int) -> dict[str, Any]:
     """Read the exact current selection pool without AI, cache writes or activity."""
     candidates, progress = _review_concepts(int(user_id))
-    selection = _build_insight_result(int(user_id), candidates)
+    through = date.fromisoformat(progress["week"]["through"])
+    selection = _build_insight_result(int(user_id), candidates, anchor=through)
     selected_keys = {_concept_identity(item) for item in selection["available_concepts"]}
     scored = sorted((item for item in candidates if item.get("current_score") is not None), key=_concept_rank)
     score_ranks = {_concept_identity(item): index + 1 for index, item in enumerate(scored)}
@@ -800,7 +835,7 @@ def get_insight_selection_report(user_id: int) -> dict[str, Any]:
     cache_matches = bool(
         cached.get("review_version") == _INSIGHT_REVIEW_VERSION
         and cached.get("context_hash") == context_hash and cached.get("plan_date") == plan_date
-        and isinstance(cached_result, dict) and _cached_selection_matches(cached_result, candidates, int(user_id))
+        and isinstance(cached_result, dict) and _cached_selection_matches(cached_result, candidates, int(user_id), through=through)
     )
     active_pillars = {str(item.get("pillar_key") or "") for item in progress.get("pillars") or []}
     return {

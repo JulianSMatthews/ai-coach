@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useInsightDictation } from "@/lib/useInsightDictation";
 import { createInsightAudioChannel, type InsightAudioChannel } from "@/lib/insightAudio";
 import { insightVoiceRequest } from "@/lib/insightVoiceRequest";
-import { readCoachVoicePreferences } from "@/lib/coachVoicePreferences";
+import { DEFAULT_COACH_VOICE, isCoachVoice, readCoachVoicePreferences } from "@/lib/coachVoicePreferences";
 import { requestConceptGuidance } from "@/lib/pillarProgress";
 import { insightStepKey, validInsightStep } from "@/lib/insightGuidanceCache";
 import type { CoachInsightConcept, PillarProgressGuidance } from "@/lib/api";
@@ -14,12 +14,9 @@ export type InsightConversationStep = { pillarKey: string; conceptKey: string; g
 type InsightConversationFocus = { concepts: CoachInsightConcept[]; weekStart: string; through: string };
 type StepReference = Omit<InsightConversationStep, "label">;
 type Message = { role: "user" | "assistant"; content: string };
-type VoiceConfig = { voices: { id: string; label: string }[]; default_voice: string; conversation_available: boolean; speech_available: boolean; accents?: { id: string; label: string }[]; default_accent?: string };
+type VoiceConfig = { voices: { id: string; label: string }[]; default_voice: string; conversation_available: boolean; speech_available: boolean };
 type Playback = "idle" | "preparing" | "playing" | "paused";
-type AudioResources = { audio?: HTMLAudioElement; url?: string; controller?: AbortController; text?: string; voice?: string; accent?: string };
-const VOICES = new Set(["marin", "cedar", "coral", "sage", "alloy"]);
-const ACCENTS = new Set(["en-GB", "en-US"]);
-const BRITISH_ACCENT = { id: "en-GB", label: "British English" };
+type AudioResources = { audio?: HTMLAudioElement; url?: string; controller?: AbortController; text?: string; voice?: string };
 const EMPTY_GUIDANCE = "To get started, open a concept in Insights and select Get small step. Then come back and we can talk it through together.";
 const NO_ATTENTION_GUIDANCE = "There are no suggested concepts needing attention right now. Your insights will update as you record your check-ins.";
 
@@ -69,7 +66,7 @@ export default function InsightConversationCard({ userId, steps, focus, onStepRe
   const [initialFocus, setInitialFocus] = useState(focus);
   const [context, setContext] = useState(initialContext);
   const [config, setConfig] = useState<VoiceConfig | null>(null);
-  const [voice, setVoice] = useState("marin");
+  const [voice, setVoice] = useState<string>(DEFAULT_COACH_VOICE);
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -87,8 +84,7 @@ export default function InsightConversationCard({ userId, steps, focus, onStepRe
   const conversationRequest = useRef<AbortController | null>(null);
   const mounted = useRef(false);
   const stopDictationRef = useRef<(() => void) | null>(null);
-  const accentRef = useRef("en-GB");
-  const accentSupportedRef = useRef(false);
+  const playbackConfigRef = useRef<VoiceConfig | null>(null);
   const pendingMessageRef = useRef<string | null>(null);
   const failedMessageRef = useRef<string | null>(null);
   const preparedFocusSteps = useRef(new Map<string, StepReference>());
@@ -115,15 +111,22 @@ export default function InsightConversationCard({ userId, steps, focus, onStepRe
     setPlayback("idle");
   }, [releaseAudio]);
 
-  const playText = useCallback(async (text: string, selectedVoice: string, replay = false) => {
+  const playText = useCallback(async (text: string, requestedVoice: string, replay = false) => {
     if (document.hidden) return;
     stopDictationRef.current?.();
     setAudioError(null);
     setNotice(null);
     setCoachStopped(false);
-    const selectedAccent = accentRef.current;
+    // Preferences can change in another tab while this conversation stays mounted.
+    // Read them on playback so the next explicit start replaces outdated audio.
+    const preferences = readCoachVoicePreferences(userId);
+    const settings = playbackConfigRef.current;
+    const voices = settings?.voices || [];
+    const selectedVoice = voices.find((item) => item.id === preferences.voice)?.id
+      || voices.find((item) => item.id === settings?.default_voice)?.id || voices[0]?.id || requestedVoice;
+    setVoice(selectedVoice);
     const existing = resources.current;
-    if (existing.audio && existing.text === text && existing.voice === selectedVoice && existing.accent === selectedAccent) {
+    if (existing.audio && existing.text === text && existing.voice === selectedVoice) {
       const run = speechRun.current;
       if (replay) existing.audio.currentTime = 0;
       channelRef.current?.preparePlayback();
@@ -150,13 +153,13 @@ export default function InsightConversationCard({ userId, steps, focus, onStepRe
     const run = speechRun.current;
     const active = () => mounted.current && speechRun.current === run && !document.hidden;
     const controller = new AbortController();
-    resources.current = { controller, text, voice: selectedVoice, accent: selectedAccent };
+    resources.current = { controller, text, voice: selectedVoice };
     setPlayback("preparing");
     try {
       const blob = await insightVoiceRequest(async (signal) => {
         const response = await fetch("/api/coach-insight/speech", {
           method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
-          body: JSON.stringify({ userId, text, voice: selectedVoice, ...(accentSupportedRef.current ? { accent: selectedAccent } : {}) }),
+          body: JSON.stringify({ userId, text, voice: selectedVoice }),
         });
         if (!response.ok || !response.headers.get("Content-Type")?.toLowerCase().startsWith("audio/")) throw new Error("Voice playback unavailable");
         return response.blob();
@@ -167,7 +170,7 @@ export default function InsightConversationCard({ userId, steps, focus, onStepRe
       const audio = channel.audio;
       channel.preparePlayback();
       audio.src = url;
-      resources.current = { audio, url, text, voice: selectedVoice, accent: selectedAccent, controller };
+      resources.current = { audio, url, text, voice: selectedVoice, controller };
       audio.onplaying = () => { if (active()) setPlayback("playing"); };
       audio.onended = () => { if (active()) setPlayback("idle"); };
       audio.onerror = () => {
@@ -282,19 +285,15 @@ export default function InsightConversationCard({ userId, steps, focus, onStepRe
           return { response, payload };
         }, controller.signal);
         if (!response.ok || !payload || !Array.isArray(payload.voices)) throw new Error("Voice unavailable");
-        const voices = payload.voices.filter((item) => item && VOICES.has(item.id) && typeof item.label === "string");
+        const voices = payload.voices.filter((item) => item && isCoachVoice(item.id) && typeof item.label === "string");
         if (!voices.length || typeof payload.conversation_available !== "boolean" || typeof payload.speech_available !== "boolean") throw new Error("Voice unavailable");
         if (controller.signal.aborted) return;
         const preferences = readCoachVoicePreferences(userId);
         const preferred = preferences.voice;
         const chosen = voices.some((item) => item.id === preferred) ? preferred! : voices.some((item) => item.id === payload.default_voice) ? payload.default_voice : voices[0].id;
-        const accents = payload.accents?.filter((item) => item && ACCENTS.has(item.id) && typeof item.label === "string") || [BRITISH_ACCENT];
-        if (!accents.length) throw new Error("Voice unavailable");
-        const preferredAccent = preferences.accent;
-        const chosenAccent = accents.some((item) => item.id === preferredAccent) ? preferredAccent! : accents.some((item) => item.id === payload.default_accent) ? payload.default_accent! : accents[0].id;
-        accentRef.current = chosenAccent;
-        accentSupportedRef.current = Boolean(payload.accents?.length);
-        setConfig({ ...payload, voices, accents });
+        const settings = { ...payload, voices };
+        playbackConfigRef.current = settings;
+        setConfig(settings);
         setVoice(chosen);
         let requestSteps = initialContext;
         if (initialFocus) {

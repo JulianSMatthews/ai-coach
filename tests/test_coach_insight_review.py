@@ -237,7 +237,7 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(result["review"]["status"], "insufficient_data")
         self.assertEqual(result["review"]["reviewed_count"], 0)
         self.assertEqual(result["review"]["week_start_date"], "2026-11-16")
-        self.assertEqual(result["review"]["through_date"], "2026-11-18")
+        self.assertEqual(result["review"]["through_date"], "2026-11-17")
         self.assertEqual(result["available_concepts"], [])
 
     def test_partial_on_track_review_does_not_claim_unlogged_concepts_are_on_track(self):
@@ -313,6 +313,27 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.ai.assert_not_called()
         self.coaching.assert_not_called()
         self.library.assert_not_called()
+
+    def test_cache_with_incorrect_period_cannot_hide_the_resolved_review_dates(self):
+        self.add_pillar("purpose", [self.concept("values_alignment")])
+        original = insight.get_or_generate_cached_coach_insight(1)
+        for field in ("through_date", "week_start_date"):
+            cached = self.prefs[(1, insight._INSIGHT_CACHE_KEY)]
+            cached["result"]["review"][field] = "2026-11-01"
+            self.assertEqual(insight.get_or_generate_cached_coach_insight(1), original)
+        self.prefs[(1, insight._INSIGHT_CACHE_KEY)]["result"]["insight_date"] = "2026-11-01"
+        self.assertEqual(insight.get_or_generate_cached_coach_insight(1), original)
+
+    def test_saving_a_fallback_concept_preserves_yesterdays_review_period(self):
+        self.today = date(2026, 11, 23)
+        self.add_pillar("purpose", [self.concept("values_alignment", day=self.today - timedelta(days=1))])
+        updated = insight.set_concept_working_on(1, "purpose", "values_alignment", True)
+        self.assertEqual(updated["review"]["through_date"], "2026-11-22")
+        self.assertEqual(updated["review"]["week_start_date"], "2026-11-16")
+        saved = updated["working_on_concepts"][0]
+        self.assertEqual(saved["anchor_date"], "2026-11-22")
+        self.assertEqual(saved["source_through"], "2026-11-22")
+        self.assertEqual(saved["source_week_start"], "2026-11-16")
 
     def test_same_version_cache_cannot_preserve_an_incomplete_or_wrongly_ordered_selection(self):
         self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 10) for i in range(8)])

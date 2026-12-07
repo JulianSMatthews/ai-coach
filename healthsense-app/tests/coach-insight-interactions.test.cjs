@@ -507,7 +507,7 @@ test('Insight validates selection and shows scores without generating until a cu
   assert.doesNotMatch(h.text(), /AI step|PRIVATE TARGET|HIDDEN INSIGHT/);
   await h.click('Get small step', 'Concept 1: off track');
   assert.deepEqual(coachingCalls(h).map(call => ({ url: call.url, cache: call.options.cache, body: JSON.parse(call.options.body) })), [
-    { url: '/api/pillar-progress/coaching', cache: 'no-store', body: { userId: '42', pillarKey: 'purpose', conceptKey: 'concept_1' } },
+    { url: '/api/pillar-progress/coaching', cache: 'no-store', body: { userId: '42', pillarKey: 'purpose', conceptKey: 'concept_1', weekStart: '2026-11-16', through: '2026-11-18' } },
   ]);
   assert.match(h.rows()[0].text, /AI step for concept_1/);
   assert.doesNotMatch(h.rows()[1].text, /Preparing guidance|AI step/);
@@ -797,9 +797,9 @@ test('late review responses and settled-swipe timers cannot start generation aft
   assert.equal(swiping.updatesAfterUnmount(), 0);
 });
 
-test('first-day and cross-month selections accept action-only responses for the same reporting period', async t => {
+test('first-day, prior-week fallback and cross-month selections request guidance for the reviewed period', async t => {
   for (const [start, through] of [
-    ['2026-11-16', '2026-11-16'], ['2026-10-26', '2026-11-01'],
+    ['2026-11-16', '2026-11-16'], ['2026-11-16', '2026-11-22'], ['2026-10-26', '2026-11-01'],
   ]) {
     const data = sample({ offTrackCount: 1 });
     data.review.week_start_date = start; data.review.through_date = through;
@@ -807,6 +807,9 @@ test('first-day and cross-month selections accept action-only responses for the 
     t.after(() => h.unmount()); await h.flush(); await h.click('Get small step', 'Concept 1: off track');
     assert.match(h.text(), /AI step for concept_1/);
     assert.equal(coachingCalls(h).length, 1);
+    const body = JSON.parse(coachingCalls(h)[0].options.body);
+    assert.equal(body.weekStart, start);
+    assert.equal(body.through, through);
   }
 });
 

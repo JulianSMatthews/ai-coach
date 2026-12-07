@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
+import { COACH_VOICES } from "@/lib/coachVoicePreferences";
 
 const PRIVATE_HEADERS = { "Cache-Control": "private, no-store" };
 const PILLARS = new Set(["reflection", "purpose", "resilience", "recovery", "nutrition", "training"]);
-const VOICES = new Set(["marin", "cedar", "coral", "sage", "alloy"]);
-const ACCENTS = new Set(["en-GB", "en-US"]);
+const VOICES = new Set<string>(COACH_VOICES.map((voice) => voice.id));
 type Operation = "conversation" | "speech" | "voice-config" | "conversation-steps";
 type JsonObject = Record<string, unknown>;
 
@@ -49,16 +49,8 @@ function voiceConfig(value: unknown): JsonObject | null {
   const voices = value.voices;
   if (!voices.every((voice) => object(voice) && typeof voice.id === "string" && VOICES.has(voice.id) && text(voice.label, 80)) ||
     new Set(voices.map((voice) => voice.id)).size !== voices.length || !voices.some((voice) => voice.id === value.default_voice)) return null;
-  let accentOptions: JsonObject = {};
-  if (value.accents !== undefined || value.default_accent !== undefined) {
-    if (!Array.isArray(value.accents) || !value.accents.length || value.accents.length > ACCENTS.size ||
-      typeof value.default_accent !== "string" || !ACCENTS.has(value.default_accent) ||
-      !value.accents.every((accent) => object(accent) && typeof accent.id === "string" && ACCENTS.has(accent.id) && text(accent.label, 80)) ||
-      new Set(value.accents.map((accent) => accent.id)).size !== value.accents.length || !value.accents.some((accent) => accent.id === value.default_accent)) return null;
-    accentOptions = { accents: value.accents.map((accent) => ({ id: accent.id, label: accent.label })), default_accent: value.default_accent };
-  }
   return { voices: voices.map((voice) => ({ id: voice.id, label: voice.label })), default_voice: value.default_voice,
-    conversation_available: value.conversation_available, speech_available: value.speech_available, ...accentOptions };
+    conversation_available: value.conversation_available, speech_available: value.speech_available };
 }
 
 /** All voice requests use the member session; provider credentials stay on the API. */
@@ -80,8 +72,8 @@ export async function proxyInsightConversation(request: Request, operation: Oper
     if (!payload) return fail(400, "Choose valid small steps and try again.");
   } else if (operation === "speech") {
     if (!text(input.text, 4000) || typeof input.voice !== "string" || !VOICES.has(input.voice) ||
-      (input.accent !== undefined && (typeof input.accent !== "string" || !ACCENTS.has(input.accent)))) return fail(400, "Choose a voice and a valid response to play.");
-    payload = { text: input.text.trim(), voice: input.voice, ...(input.accent !== undefined ? { accent: input.accent } : {}) };
+      "accent" in input) return fail(400, "Choose a voice and a valid response to play.");
+    payload = { text: input.text.trim(), voice: input.voice };
   }
   const base = process.env.API_BASE_URL?.trim().replace(/\/+$/, "");
   if (!base) return fail(503);

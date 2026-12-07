@@ -9,7 +9,15 @@ const compiled = ts.transpileModule(fs.readFileSync('src/lib/pillarProgress.ts',
 }).outputText;
 const context = { exports: {}, fetch, Date, AbortController };
 vm.runInNewContext(compiled, context);
-const { progressScoreLabel, progressStatusLabel, progressStatusColor, conceptProgressAriaLabel, conceptProgressShortLabel, sortProgressPillars, progressPillarOverview, requestConceptGuidance } = context.exports;
+const { progressScoreLabel, progressStatusLabel, progressStatusColor, conceptProgressAriaLabel, conceptProgressShortLabel, sortProgressPillars, progressPillarOverview, progressDateOffset, requestConceptGuidance } = context.exports;
+
+test('week navigation crosses month, year, leap-day and daylight-saving boundaries using calendar days', () => {
+  assert.equal(progressDateOffset('2026-12-07', -1), '2026-12-06');
+  assert.equal(progressDateOffset('2027-01-04', -7), '2026-12-28');
+  assert.equal(progressDateOffset('2024-03-04', -7), '2024-02-26');
+  assert.equal(progressDateOffset('2026-03-23', 7), '2026-03-30');
+  assert.equal(progressDateOffset('2026-10-26', -7), '2026-10-19');
+});
 
 test('absent and non-finite scores stay grey while recorded zero stays scored', () => {
   assert.equal(progressScoreLabel(null), '—');
@@ -82,14 +90,14 @@ test('an empty overview still shows six unselected pillars and preserves future 
 const selection = () => ({ userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-18', signal: new AbortController().signal });
 const guidance = (overrides = {}) => ({ source: 'ai', pillar_key: 'purpose', concept_key: 'contribution_connection', week_start: '2026-11-16', through: '2026-11-18', action: 'Choose one small act of kindness.', ...overrides });
 
-test('guidance request sends only the selected concept and releases cancellation after completion', async () => {
+test('guidance request sends the selected concept and evidence period and releases cancellation after completion', async () => {
   const controller = new AbortController();
   const picked = { ...selection(), signal: controller.signal };
   let upstreamSignal;
   const result = await requestConceptGuidance(picked, async (url, options) => {
     assert.equal(url, '/api/pillar-progress/coaching');
     assert.equal(options.method, 'POST');
-    assert.deepEqual(JSON.parse(options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection' });
+    assert.deepEqual(JSON.parse(options.body), { userId: '42', pillarKey: 'purpose', conceptKey: 'contribution_connection', weekStart: '2026-11-16', through: '2026-11-18' });
     upstreamSignal = options.signal;
     assert.notEqual(upstreamSignal, picked.signal, 'The upstream request has its own shared cancellation signal');
     assert.equal(upstreamSignal.aborted, false);

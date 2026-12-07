@@ -8,8 +8,10 @@ import re
 import uuid
 from datetime import date, datetime
 from typing import Any
+from urllib.parse import urlsplit
+from xml.sax.saxutils import escape
 
-from openai import OpenAI
+import requests
 
 from .coach_insight import (
     _cached_guidance, _concept_candidate, _generation_concept_snapshot,
@@ -19,20 +21,10 @@ from .prompts import run_llm_prompt
 from .usage import log_usage_event
 
 VOICES = (
-    {"id": "marin", "label": "Marin"},
-    {"id": "cedar", "label": "Cedar"},
-    {"id": "coral", "label": "Coral"},
-    {"id": "sage", "label": "Sage"},
-    {"id": "alloy", "label": "Alloy"},
+    {"id": "en-GB-SoniaNeural", "label": "Sonia · British English"},
+    {"id": "en-GB-LibbyNeural", "label": "Libby · British English"},
+    {"id": "en-GB-RyanNeural", "label": "Ryan · British English"},
 )
-ACCENTS = (
-    {"id": "en-GB", "label": "British English"},
-    {"id": "en-US", "label": "American English"},
-)
-_ACCENT_INSTRUCTIONS = {
-    "en-GB": "Use a natural British English accent with British English pronunciation.",
-    "en-US": "Use a natural American English accent with American English pronunciation.",
-}
 _PILLARS = {"reflection", "purpose", "resilience", "recovery", "nutrition", "training"}
 _logger = logging.getLogger(__name__)
 
@@ -40,6 +32,8 @@ _logger = logging.getLogger(__name__)
 def _log_voice_failure(operation: str, error: Exception) -> None:
     """Keep provider failures diagnosable without logging prompts or secrets."""
     status = getattr(error, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(error, "response", None), "status_code", None)
     _logger.warning("Insight voice failed: operation=%s error_type=%s status=%s",
                     operation, type(error).__name__, status if isinstance(status, int) else None)
 
@@ -48,11 +42,41 @@ class InsightConversationUnavailable(RuntimeError):
     """A provider failed; only a generic message may leave the API."""
 
 
+def _azure_speech_connection() -> tuple[str, str] | None:
+    """Use the configured Speech resource without exposing credentials to clients."""
+    key = (os.getenv("AZURE_SPEECH_KEY") or os.getenv("AZURE_TTS_KEY") or "").strip()
+    region = (os.getenv("AZURE_SPEECH_REGION") or os.getenv("AZURE_TTS_REGION") or "").strip()
+    endpoint = (os.getenv("AZURE_SPEECH_ENDPOINT") or "").strip()
+    if not key:
+        return None
+    if endpoint:
+        try:
+            parsed = urlsplit(endpoint)
+            host = parsed.hostname or ""
+            if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.query or parsed.fragment
+                    or parsed.port not in {None, 443}):
+                return None
+        except ValueError:
+            return None
+        if host.endswith(".tts.speech.microsoft.com") and parsed.path.rstrip("/") in {"", "/cognitiveservices/v1"}:
+            return key, f"https://{host}/cognitiveservices/v1"
+        if host.endswith(".cognitiveservices.azure.com") and parsed.path.rstrip("/") in {"", "/tts/cognitiveservices/v1"}:
+            return key, f"https://{host}/tts/cognitiveservices/v1"
+        if host.endswith(".api.cognitive.microsoft.com") and not parsed.path.rstrip("/"):
+            # Existing app configuration uses the regional token endpoint;
+            # synthesis has its own host for the same Speech resource.
+            region = region or host.split(".", 1)[0]
+        else:
+            return None
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,49}", region):
+        return None
+    return key, f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+
+
 def get_insight_voice_config() -> dict[str, Any]:
-    available = bool((os.getenv("OPENAI_API_KEY") or "").strip())
-    return {"voices": [dict(voice) for voice in VOICES], "default_voice": "marin",
-            "accents": [dict(accent) for accent in ACCENTS], "default_accent": "en-GB",
-            "conversation_available": available, "speech_available": available}
+    return {"voices": [dict(voice) for voice in VOICES], "default_voice": VOICES[0]["id"],
+            "conversation_available": bool((os.getenv("OPENAI_API_KEY") or "").strip()),
+            "speech_available": _azure_speech_connection() is not None}
 
 
 def _valid_reference(value: Any) -> bool:
@@ -93,7 +117,9 @@ def get_insight_conversation_steps(user_id: int) -> dict[str, list[dict[str, str
         pillar, concept = candidate["pillar_key"], candidate["concept_key"]
         if (pillar, concept) in identities:
             continue
-        guidance, cached = _cached_guidance(int(user_id), pillar, concept)
+        guidance, cached = _cached_guidance(
+            int(user_id), pillar, concept, week_start=week.get("start"), through=week.get("through"),
+        )
         reference = _step_reference(guidance)
         if reference is None or guidance["week_start"] != week.get("start") or guidance["through"] != week.get("through"):
             continue
@@ -132,7 +158,7 @@ def _resolve_steps(user_id: int, references: Any) -> list[dict[str, str]]:
                          and isinstance(snapshot.get("saved_guidance"), dict)
                          and snapshot["saved_guidance"].get("generated_at") == generated_at), None)
         if guidance is None:
-            cached_guidance, cached = _cached_guidance(int(user_id), pillar, concept)
+            cached_guidance, cached = _cached_guidance(int(user_id), pillar, concept, guidance_generated_at=generated_at)
             if (cached_guidance is not None and cached_guidance.get("generated_at") == generated_at
                     and _generation_concept_snapshot(int(user_id), pillar, concept, cached_guidance, cached) is not None):
                 guidance = cached_guidance
@@ -199,32 +225,44 @@ def generate_insight_conversation(user_id: int, references: Any, messages: Any =
     return {"text": raw.strip()}
 
 
-def generate_insight_speech(user_id: int, text: Any, voice: Any, accent: Any = "en-GB") -> bytes:
+def generate_insight_speech(user_id: int, text: Any, voice: Any) -> bytes:
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise ValueError("Choose a conversation message to read aloud.")
     if not isinstance(voice, str) or voice not in {item["id"] for item in VOICES}:
         raise ValueError("Choose an available voice.")
-    if not isinstance(accent, str) or accent not in _ACCENT_INSTRUCTIONS:
-        raise ValueError("Choose British English or American English for the voice accent.")
-    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if not api_key:
+    connection = _azure_speech_connection()
+    if connection is None:
         raise InsightConversationUnavailable("Voice playback is unavailable right now. Please try again.")
+    key, endpoint = connection
+    spoken_text = text.strip()
+    ssml = ("<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-GB'>"
+            f"<voice name='{voice}'>{escape(spoken_text)}</voice></speak>")
     try:
-        with OpenAI(api_key=api_key, timeout=45.0, max_retries=1) as client:
-            response = client.audio.speech.create(
-                model="gpt-4o-mini-tts", voice=voice, input=text.strip(), response_format="mp3",
-                instructions=("Speak warmly and conversationally, in a calm voice, with natural pauses. "
-                              + _ACCENT_INSTRUCTIONS[accent] + " Avoid a sales or announcer tone."),
-            )
-            audio = response.read()
-        if not isinstance(audio, bytes) or not audio or len(audio) > 8_000_000:
-            raise ValueError("Invalid speech response")
+        with requests.post(endpoint, data=ssml.encode("utf-8"), timeout=45, stream=True, allow_redirects=False,
+                           headers={"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/ssml+xml",
+                                    "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+                                    "User-Agent": "CoachSense"}) as response:
+            response.raise_for_status()
+            if response.status_code != 200 or not response.headers.get("Content-Type", "").lower().startswith("audio/"):
+                raise ValueError("Invalid speech response")
+            parts = []
+            size = 0
+            for part in response.iter_content(chunk_size=65536):
+                if not isinstance(part, bytes):
+                    raise ValueError("Invalid speech response")
+                size += len(part)
+                if size > 8_000_000:
+                    raise ValueError("Invalid speech response")
+                parts.append(part)
+            audio = b"".join(parts)
+            if not audio:
+                raise ValueError("Invalid speech response")
     except Exception as exc:
         _log_voice_failure("speech", exc)
         raise InsightConversationUnavailable("Voice playback is unavailable right now. Please try again.") from exc
-    log_usage_event(user_id=int(user_id), provider="openai", product="tts", model="gpt-4o-mini-tts",
-                    units=len(text.strip()), unit_type="tts_chars", tag="insight_conversation_speech",
+    log_usage_event(user_id=int(user_id), provider="azure", product="tts", model=voice,
+                    units=len(spoken_text), unit_type="tts_chars", tag="insight_conversation_speech",
                     request_id=f"insight-tts-{uuid.uuid4().hex}",
-                    meta={"voice": voice, "accent": accent, "feature": "insight_conversation_speech",
+                    meta={"voice": voice, "locale": "en-GB", "feature": "insight_conversation_speech",
                           "usage_source": "estimate"})
     return audio
