@@ -13,7 +13,7 @@ const styles = new Proxy({ guidanceReveal: 'guidance-reveal', reflectionReveal: 
   get: (classes, name) => classes[name] || String(name),
 });
 
-function sample({ userId = 42, offTrackCount = 2, onTrackCount = 2, unloggedCount = 0, notApplicableCount = 0, focusCount = Math.min(offTrackCount, 6) } = {}) {
+function sample({ userId = 42, offTrackCount = 2, onTrackCount = 2, unloggedCount = 0, notApplicableCount = 0, focusCount = Math.min(offTrackCount, 3) } = {}) {
   return {
     user_id: userId,
     review: {
@@ -336,7 +336,7 @@ test('starting voice passes unopened Suggested concepts to the voice controls an
   assert.ok(h.buttons().some(button => button.label === 'Talk through small steps'));
 });
 
-test('starting voice from Tagged still selects the six lowest Suggested concepts, including unopened steps', async t => {
+test('starting voice from Tagged still selects the three lowest Suggested concepts, including unopened steps', async t => {
   const data = sample({ offTrackCount: 9, focusCount: 8 });
   data.available_concepts.reverse();
   const saved = {
@@ -355,7 +355,7 @@ test('starting voice from Tagged still selects the six lowest Suggested concepts
   assert.equal(focus.weekStart, '2026-11-16');
   assert.equal(focus.through, '2026-11-18');
   assert.deepEqual(focus.concepts.map(concept => concept.concept_key), [
-    'concept_1', 'concept_2', 'concept_3', 'concept_4', 'concept_5', 'concept_6',
+    'concept_1', 'concept_2', 'concept_3',
   ]);
   assert.ok(focus.concepts.every(concept => !concept.is_working_on && concept.status === 'off_track'));
   assert.deepEqual(h.rows().map(row => row.label), ['Sleep quality: tagged']);
@@ -514,17 +514,17 @@ test('Insight validates selection and shows scores without generating until a cu
   assert.doesNotMatch(h.rows()[2].text, /Preparing guidance|AI step/);
 });
 
-test('client ranks the complete selection before capping six and only generates the chosen concept', async t => {
+test('client ranks the complete selection before capping three and only generates the chosen concept', async t => {
   const data = sample({ offTrackCount: 8, focusCount: 8 });
   [45, 0, 20, 5, 10, 30, 20, 70].forEach((score, i) => {
     Object.assign(data.available_concepts[i], { score, guidance: 'OLD BANK ADVICE', reflection: 'FIXED QUESTION' });
   });
   const h = harness(async () => data); t.after(() => h.unmount()); await h.flush();
-  const expected = [2, 4, 5, 3, 7, 6];
+  const expected = [2, 4, 5];
   assert.deepEqual(h.rows().map(row => row.label), expected.map(i => `Concept ${i}: off track`));
   assert.equal(coachingCalls(h).length, 0);
-  await h.click('Show Concept 7');
-  assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), ['concept_7']);
+  await h.click('Show Concept 5');
+  assert.deepEqual(coachingCalls(h).map(call => JSON.parse(call.options.body).conceptKey), ['concept_5']);
   assert.doesNotMatch(h.text(), /OLD BANK ADVICE|FIXED QUESTION|AI step for concept_[18]/);
 });
 

@@ -10,7 +10,7 @@ import type { InsightStepCache } from "@/lib/insightGuidanceCache";
 import InsightConversationCard from "@/components/InsightConversationCard";
 import { primeInsightAudio, type InsightAudioChannel } from "@/lib/insightAudio";
 
-const MAX_FOCUS_CONCEPTS = 6;
+const MAX_FOCUS_CONCEPTS = 3;
 const conceptId = (concept: CoachInsightConcept) => `${concept.pillar_key}:${concept.concept_key}`;
 type ConversationStep = { pillarKey: string; conceptKey: string; guidanceGeneratedAt: string; label: string };
 

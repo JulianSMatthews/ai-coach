@@ -37,7 +37,7 @@ function contextSignature(steps: { pillarKey: string; conceptKey: string; guidan
 
 function attentionConcepts(focus: InsightConversationFocus): CoachInsightConcept[] {
   return focus.concepts.filter((concept) => concept.status === "off_track" && !concept.is_working_on)
-    .sort((left, right) => (left.score ?? 100) - (right.score ?? 100)).slice(0, 6);
+    .sort((left, right) => (left.score ?? 100) - (right.score ?? 100)).slice(0, 3);
 }
 
 function focusSignature(userId: string, focus?: InsightConversationFocus) {

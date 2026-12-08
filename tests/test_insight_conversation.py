@@ -110,20 +110,24 @@ class InsightConversationStepsTests(unittest.TestCase):
         self.write.assert_not_called()
 
     def test_changed_answers_targets_period_or_unverified_cache_are_excluded_without_ai(self):
-        candidate, _, wrapper = self.add_cached("changed_answers")
-        changed = dict(wrapper["concept_snapshot"]["concept"])
-        changed["days"] = [{"date": "2026-11-18", "value_label": "Earlier answer", "score": 20}]
-        candidate["evidence_signature"] = conversation._concept_candidate({"pillar_key": "purpose"}, changed, anchor=date(2026, 11, 18))["evidence_signature"]
-        candidate, _, wrapper = self.add_cached("changed_target")
-        changed = {**wrapper["concept_snapshot"]["concept"], "target_label": "A different target"}
-        candidate["evidence_signature"] = conversation._concept_candidate({"pillar_key": "purpose"}, changed, anchor=date(2026, 11, 18))["evidence_signature"]
-        self.add_cached("previous_day", through="2026-11-17")
-        _, _, wrapper = self.add_cached("unverified")
-        wrapper["concept_snapshot"] = None
-        _, step, _ = self.add_cached("malformed_reference")
-        step["generated_at"] = "not a timestamp"
-        self.add_cached("valid_step")
-        self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(42)["steps"]], ["valid_step"])
+        for invalid in ("changed_answers", "changed_target", "previous_day", "unverified", "malformed_reference"):
+            with self.subTest(invalid=invalid):
+                self.candidates.clear()
+                self.cached.clear()
+                candidate, step, wrapper = self.add_cached(invalid, through="2026-11-17" if invalid == "previous_day" else "2026-11-18")
+                if invalid in {"changed_answers", "changed_target"}:
+                    changed = dict(wrapper["concept_snapshot"]["concept"])
+                    if invalid == "changed_answers":
+                        changed["days"] = [{"date": "2026-11-18", "value_label": "Earlier answer", "score": 20}]
+                    else:
+                        changed["target_label"] = "A different target"
+                    candidate["evidence_signature"] = conversation._concept_candidate({"pillar_key": "purpose"}, changed, anchor=date(2026, 11, 18))["evidence_signature"]
+                elif invalid == "unverified":
+                    wrapper["concept_snapshot"] = None
+                elif invalid == "malformed_reference":
+                    step["generated_at"] = "not a timestamp"
+                self.add_cached("valid_step")
+                self.assertEqual([step["concept_key"] for step in conversation.get_insight_conversation_steps(42)["steps"]], ["valid_step"])
         self.llm.assert_not_called()
         self.write.assert_not_called()
 
@@ -137,15 +141,15 @@ class InsightConversationStepsTests(unittest.TestCase):
         self.preferences.assert_not_called()
         self.assertEqual([call.args[0] for call in self.cache.call_args_list], [42, 43])
 
-    def test_results_match_the_six_lowest_suggestions_and_do_not_upgrade_legacy_flags(self):
+    def test_results_match_the_three_lowest_suggestions_and_do_not_upgrade_legacy_flags(self):
         saved = preference(guidance("saved_step"))
         self.preferences.return_value = [saved, saved, {"pillar_key": "purpose", "concept_key": "legacy", "working_on": True}]
         for index in reversed(range(15)):
             self.add_cached(f"concept_{index}", score=index)
         result = conversation.get_insight_conversation_steps(42)["steps"]
-        self.assertEqual([step["concept_key"] for step in result], [f"concept_{index}" for index in range(6)])
+        self.assertEqual([step["concept_key"] for step in result], [f"concept_{index}" for index in range(3)])
         self.assertTrue(all(set(step) == {"pillar_key", "concept_key", "guidance_generated_at", "label"} for step in result))
-        self.assertEqual(len({(step["pillar_key"], step["concept_key"]) for step in result}), 6)
+        self.assertEqual(len({(step["pillar_key"], step["concept_key"]) for step in result}), 3)
         self.bookmark.assert_not_called()
         self.write.assert_not_called()
 
@@ -155,8 +159,8 @@ class InsightConversationStepsTests(unittest.TestCase):
         del self.cached[(42, "purpose", "concept_0")]
         self.cached[(42, "purpose", "concept_1")][0]["generated_at"] = "not a timestamp"
         result = conversation.get_insight_conversation_steps(42)["steps"]
-        self.assertEqual([step["concept_key"] for step in result], [f"concept_{index}" for index in range(2, 6)])
-        self.assertEqual([call.args[2] for call in self.cache.call_args_list], [f"concept_{index}" for index in range(6)])
+        self.assertEqual([step["concept_key"] for step in result], ["concept_2"])
+        self.assertEqual([call.args[2] for call in self.cache.call_args_list], [f"concept_{index}" for index in range(3)])
         self.llm.assert_not_called()
         self.coaching_write.assert_not_called()
 

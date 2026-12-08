@@ -81,22 +81,22 @@ class CoachInsightReviewTests(unittest.TestCase):
         })
         self.progress.assert_called_once_with(1, anchor=self.today, _coaching_context=True)
 
-    def test_six_globally_lowest_scores_can_all_come_from_one_pillar(self):
+    def test_three_globally_lowest_scores_can_all_come_from_one_pillar(self):
         self.add_pillar("reflection", [self.concept("reflection_low", score=60)])
         self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 5) for i in reversed(range(8))])
         result = self.result()
         selected = result["available_concepts"]
-        self.assertEqual([item["concept_key"] for item in selected], [f"purpose_item_{i}" for i in range(6)])
-        self.assertEqual([item["score"] for item in selected], [0, 5, 10, 15, 20, 25])
+        self.assertEqual([item["concept_key"] for item in selected], [f"purpose_item_{i}" for i in range(3)])
+        self.assertEqual([item["score"] for item in selected], [0, 5, 10])
         self.assertEqual(result["review"]["reviewed_count"], 9)
         self.assertEqual(result["review"]["off_track_count"], 9)
-        self.assertEqual(result["review"]["focus_count"], 6)
+        self.assertEqual(result["review"]["focus_count"], 3)
         self.assertEqual(result["concept_key"], "purpose_item_0")
         self.library.assert_not_called()
         self.coaching.assert_not_called()
         self.ai.assert_not_called()
 
-    def test_fewer_than_six_struggling_concepts_are_all_selected_in_score_order(self):
+    def test_only_three_suggestions_are_selected_without_changing_full_review_counts(self):
         self.add_pillar("purpose", [
             self.concept("values_alignment", score=35), self.concept("meaning_fulfilment", score=20),
             self.concept("contribution_connection", score=90), self.concept("retired", score=0, historical=True),
@@ -107,16 +107,23 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual([(item["pillar_key"], item["concept_key"], item["score"]) for item in result["available_concepts"]], [
             ("purpose", "retired", 0),
             ("reflection", "emotional_awareness", 10), ("purpose", "meaning_fulfilment", 20),
-            ("purpose", "values_alignment", 35), ("reflection", "mindfulness_presence", 60),
         ])
         self.assertEqual(result["review"]["reviewed_count"], 8)
         self.assertEqual(result["review"]["off_track_count"], 5)
-        self.assertEqual(result["review"]["focus_count"], 5)
+        self.assertEqual(result["review"]["focus_count"], 3)
         self.assertEqual(result["review"]["on_track_count"], 1)
         self.assertEqual(result["review"]["not_applicable_count"], 1)
         self.assertEqual(result["review"]["unlogged_count"], 1)
 
-    def test_global_ranking_interleaves_all_active_pillars_before_taking_six(self):
+    def test_fewer_than_three_struggling_concepts_are_all_selected_in_score_order(self):
+        self.add_pillar("purpose", [self.concept("values_alignment", score=35)])
+        self.add_pillar("reflection", [self.concept("emotional_awareness", score=10)])
+        result = self.result()
+        self.assertEqual([item["concept_key"] for item in result["available_concepts"]], ["emotional_awareness", "values_alignment"])
+        self.assertEqual(result["review"]["focus_count"], 2)
+        self.assertEqual(result["review"]["off_track_count"], 2)
+
+    def test_global_ranking_interleaves_all_active_pillars_before_taking_three(self):
         fixtures = [
             ("training", [("strength_training", 75), ("cardio_frequency", 0)]),
             ("nutrition", [("hydration", 45), ("protein_intake", 10)]),
@@ -127,8 +134,7 @@ class CoachInsightReviewTests(unittest.TestCase):
         ]
         expected = [
             ("training", "cardio_frequency", 0), ("purpose", "meaning_fulfilment", 5),
-            ("nutrition", "protein_intake", 10), ("reflection", "emotional_awareness", 15),
-            ("recovery", "sleep_quality", 20), ("resilience", "adaptability", 25),
+            ("nutrition", "protein_intake", 10),
         ]
         for roster in (fixtures, list(reversed(fixtures))):
             self.pillars.clear()
@@ -138,7 +144,7 @@ class CoachInsightReviewTests(unittest.TestCase):
             self.assertEqual([(row["pillar_key"], row["concept_key"], row["score"]) for row in result["available_concepts"]], expected)
             self.assertEqual(result["review"]["off_track_count"], 12)
 
-    def test_equal_scores_use_stable_pillar_label_then_key_order_at_sixth_place(self):
+    def test_equal_scores_use_stable_pillar_label_then_key_order_at_third_place(self):
         tied = [self.concept(f"tie_{letter}", score=20) for letter in "gfedcba"]
         for concept in tied:
             concept["label"] = "Same label"
@@ -152,19 +158,19 @@ class CoachInsightReviewTests(unittest.TestCase):
                     [("purpose", "Same label", item["concept_key"]) for item in tied]
                     + [("reflection", "Reflection Tie", "reflection_tie")],
                     key=lambda item: (insight._PILLAR_ORDER.index(item[0]), item[1], item[2]),
-                )[:6]
+                )[:3]
                 self.assertEqual([item["concept_key"] for item in result["available_concepts"]], [item[2] for item in expected])
 
-    def test_preference_can_only_mark_a_concept_already_among_the_lowest_six(self):
+    def test_preference_can_only_mark_a_concept_already_among_the_lowest_three(self):
         self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 10) for i in range(8)])
-        for preferred, expected in (("purpose_item_4", "purpose_item_4"), ("purpose_item_6", "purpose_item_0")):
+        for preferred, expected in (("purpose_item_2", "purpose_item_2"), ("purpose_item_3", "purpose_item_0")):
             with self.subTest(preferred=preferred):
                 result = self.result(concept_key=preferred)
-                self.assertEqual([item["concept_key"] for item in result["available_concepts"]], [f"purpose_item_{i}" for i in range(6)])
+                self.assertEqual([item["concept_key"] for item in result["available_concepts"]], [f"purpose_item_{i}" for i in range(3)])
                 self.assertEqual(result["concept_key"], expected)
                 self.assertEqual(sum(item["is_selected"] for item in result["available_concepts"]), 1)
                 available, selected, _ = insight._select_focus_concepts(1, self.today, preferred_concept_key=preferred)
-                self.assertEqual([item["concept_key"] for item in available], [f"purpose_item_{i}" for i in range(6)])
+                self.assertEqual([item["concept_key"] for item in available], [f"purpose_item_{i}" for i in range(3)])
                 self.assertEqual(selected["concept_key"], expected)
 
     def test_unlogged_neutral_unscored_historical_or_on_track_preference_cannot_replace_a_focus(self):
@@ -282,14 +288,14 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(current["review"]["status"], "on_track")
         self.assertEqual(current["available_concepts"], [])
 
-    def test_cached_review_updates_when_a_concept_beyond_six_becomes_lowest(self):
+    def test_cached_review_updates_when_a_concept_beyond_three_becomes_lowest(self):
         concepts = [self.concept(f"purpose_item_{i}", score=10 + i * 5) for i in range(10)]
         self.add_pillar("purpose", concepts)
         first = insight.get_or_generate_cached_coach_insight(1)
-        self.assertEqual([item["concept_key"] for item in first["available_concepts"]], [f"purpose_item_{i}" for i in range(6)])
+        self.assertEqual([item["concept_key"] for item in first["available_concepts"]], [f"purpose_item_{i}" for i in range(3)])
         concepts[9]["score"] = 0
         updated = insight.get_or_generate_cached_coach_insight(1)
-        self.assertEqual([item["concept_key"] for item in updated["available_concepts"]], ["purpose_item_9"] + [f"purpose_item_{i}" for i in range(5)])
+        self.assertEqual([item["concept_key"] for item in updated["available_concepts"]], ["purpose_item_9"] + [f"purpose_item_{i}" for i in range(2)])
         self.assertEqual(updated["review"]["off_track_count"], 10)
 
     def test_old_cache_with_one_per_pillar_and_generic_guidance_is_discarded(self):
@@ -299,11 +305,21 @@ class CoachInsightReviewTests(unittest.TestCase):
         cached["review_version"] = insight._INSIGHT_REVIEW_VERSION - 1
         cached["result"]["available_concepts"] = [{"concept_key": "purpose_item_0", "guidance": "Old generic guidance", "reflection": "Old generic reflection"}]
         updated = insight.get_or_generate_cached_coach_insight(1)
-        self.assertEqual(len(updated["available_concepts"]), 6)
+        self.assertEqual(len(updated["available_concepts"]), 3)
         for item in updated["available_concepts"]:
             self.assertNotIn("guidance", item)
             self.assertNotIn("reflection", item)
         self.assertEqual(self.prefs[(1, insight._INSIGHT_CACHE_KEY)]["review_version"], insight._INSIGHT_REVIEW_VERSION)
+
+    def test_previous_six_suggestion_cache_is_rebuilt_with_three(self):
+        self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 5) for i in range(8)])
+        with patch.object(insight, "_INSIGHT_FOCUS_LIMIT", 6), patch.object(insight, "_INSIGHT_REVIEW_VERSION", 12):
+            previous = insight.get_or_generate_cached_coach_insight(1)
+        self.assertEqual(len(previous["available_concepts"]), 6)
+        current = insight.get_or_generate_cached_coach_insight(1)
+        self.assertEqual([item["concept_key"] for item in current["available_concepts"]], [f"purpose_item_{i}" for i in range(3)])
+        self.assertEqual(current["review"]["focus_count"], 3)
+        self.assertEqual(current["review"]["off_track_count"], 8)
 
     def test_unchanged_context_reuses_selection_cache_without_coaching_or_library_reads(self):
         self.add_pillar("purpose", [self.concept("values_alignment")])
@@ -347,7 +363,7 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 10) for i in range(8)])
         original = insight.get_or_generate_cached_coach_insight(1)
         updated = insight.set_concept_working_on(1, "purpose", "purpose_item_0", True)
-        self.assertEqual([row["concept_key"] for row in updated["available_concepts"]], [f"purpose_item_{i}" for i in range(1, 7)])
+        self.assertEqual([row["concept_key"] for row in updated["available_concepts"]], [f"purpose_item_{i}" for i in range(1, 4)])
         self.assertEqual([row["concept_key"] for row in updated["working_on_concepts"]], ["purpose_item_0"])
         self.assertTrue(updated["working_on_concepts"][0]["is_working_on"])
         self.assertEqual(updated["review"]["working_on_count"], 1)
@@ -371,6 +387,18 @@ class CoachInsightReviewTests(unittest.TestCase):
         self.assertEqual(result["working_on_concepts"][0]["score"], 0)
         self.assertEqual(result["working_on_concepts"][0]["scored_days_count"], 1)
         self.assertEqual(insight.set_concept_working_on(1, "purpose", "values_alignment", False)["working_on_concepts"], [])
+
+    def test_tagged_concepts_remain_unlimited_while_three_suggestions_are_replenished(self):
+        self.add_pillar("purpose", [self.concept(f"purpose_item_{i}", score=i * 5) for i in range(8)])
+        for index in range(5):
+            result = insight.set_concept_working_on(1, "purpose", f"purpose_item_{index}", True)
+            self.assertEqual(result["review"]["working_on_count"], index + 1)
+            self.assertEqual(result["review"]["focus_count"], 3)
+            self.assertEqual(result["review"]["off_track_count"], 8)
+        self.assertEqual(len(result["working_on_concepts"]), 5)
+        self.assertEqual([item["concept_key"] for item in result["available_concepts"]], [f"purpose_item_{i}" for i in range(5, 8)])
+        self.assertEqual(insight.get_or_generate_cached_coach_insight(1), result)
+        self.ai.assert_not_called()
 
     def test_all_struggling_concepts_can_be_working_on_without_fabricating_a_replacement(self):
         self.add_pillar("purpose", [self.concept("values_alignment", score=0)])

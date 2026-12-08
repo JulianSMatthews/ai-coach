@@ -42,11 +42,14 @@ class InsightSelectionReportTests(unittest.TestCase):
             self.enterContext(patch.object(insight, name, side_effect=AssertionError("Report must not generate or write")))
         self.enterContext(patch("app.pillar_progress.run_llm_prompt", side_effect=AssertionError("Report must not generate AI")))
 
-    def test_report_explains_the_exact_full_pool_and_same_selected_six_without_side_effects(self):
+    def test_report_explains_the_exact_full_pool_and_same_selected_three_without_side_effects(self):
         report = insight.get_insight_selection_report(1)
         actual = insight.get_coach_insight(1)
         self.assertEqual(report["selected_concepts"], actual["available_concepts"])
-        self.assertEqual([item["score"] for item in report["selected_concepts"]], [5, 10, 20, 30, 40, 50])
+        self.assertEqual([item["score"] for item in report["selected_concepts"]], [5, 10, 20])
+        self.assertEqual(report["review"]["focus_count"], 3)
+        self.assertEqual(report["review"]["off_track_count"], 9)
+        self.assertIn("three lowest", report["selection_rule"])
         rows = {item["concept_key"]: item for item in report["candidates"]}
         self.assertEqual(len(rows), 12)
         self.assertEqual(rows["concept_0"]["selection_reason"], "Working on")
@@ -56,7 +59,7 @@ class InsightSelectionReportTests(unittest.TestCase):
         self.assertTrue(rows["earlier"]["is_historical"])
         self.assertEqual(rows["earlier"]["evidence_end_date"], "2026-11-16")
         self.assertEqual(rows["earlier"]["scored_days_count"], 1)
-        self.assertEqual(rows["concept_6"]["selection_reason"], "Outside lowest six")
+        self.assertEqual(rows["concept_3"]["selection_reason"], "Outside lowest three")
         self.assertEqual(rows["concept_8"]["selection_reason"], "On track")
         self.assertEqual(rows["missing"]["selection_reason"], "Not scored")
         self.assertEqual(rows["neutral"]["selection_reason"], "Not applicable")
@@ -72,7 +75,7 @@ class InsightSelectionReportTests(unittest.TestCase):
         self.assertEqual(insight.get_insight_selection_report(1)["cache"]["status"], "current")
         cached["result"]["available_concepts"].pop()
         self.assertEqual(insight.get_insight_selection_report(1)["cache"]["status"], "stale")
-        self.assertEqual(len(cached["result"]["available_concepts"]), 5)
+        self.assertEqual(len(cached["result"]["available_concepts"]), 2)
 
     def test_report_explains_achieved_low_scores_and_preserves_recorded_answer_evidence(self):
         day = {"date": "2026-11-16", "label": "Mon", "value_label": "Mostly", "recorded_value_label": "Yes",

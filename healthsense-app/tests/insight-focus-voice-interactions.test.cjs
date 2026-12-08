@@ -30,16 +30,16 @@ function requests(prepare) {
   };
 }
 
-test('an explicit voice start prepares all six unopened Suggested steps before summarising them', async t => {
+test('an explicit voice start prepares only the three lowest Suggested steps when six are supplied', async t => {
   const ready = [];
   const h = harness({ props: { steps: [], focus: focus(), onStepReady: (selected, step) => ready.push({ selected, step }) },
     fetcher: requests(async request => guidance(request)), strictGesture: true, primeAudio: true });
   t.after(() => h.unmount()); await h.flush();
-  assert.deepEqual(callsFor(h, GUIDANCE_URL).map(call => body(call).conceptKey), Array.from({ length: 6 }, (_, index) => `concept_${index + 1}`));
-  assert.equal(ready.length, 6);
+  assert.deepEqual(callsFor(h, GUIDANCE_URL).map(call => body(call).conceptKey), Array.from({ length: 3 }, (_, index) => `concept_${index + 1}`));
+  assert.equal(ready.length, 3);
   assert.ok(ready.every(({ selected, step }) => selected.concept_key === step.concept_key && step.action === `The small step for ${selected.concept_key}.`));
   assert.equal(callsFor(h, '/conversation').length, 1);
-  assert.deepEqual(body(callsFor(h, '/conversation')[0]).steps, Array.from({ length: 6 }, (_, index) => {
+  assert.deepEqual(body(callsFor(h, '/conversation')[0]).steps, Array.from({ length: 3 }, (_, index) => {
     const { label, ...reference } = stepRef(index + 1); return reference;
   }));
   assert.equal(callsFor(h, '/speech').length, 1);
@@ -58,17 +58,15 @@ test('partial cached context still prepares missing focus steps, excludes Tagged
   const h = harness({ props: { steps: [stepRef(9), stepRef(1)], focus: selection, onStepReady: (selected, step) => ready.push({ selected, step }) },
     fetcher: requests((request, options) => new Promise(resolve => pending.set(request.conceptKey, { request, options, resolve }))) });
   t.after(() => h.unmount()); await h.flush();
-  assert.deepEqual([...pending.keys()], ['concept_2', 'concept_3', 'concept_4', 'concept_5', 'concept_6']);
+  assert.deepEqual([...pending.keys()], ['concept_2', 'concept_3']);
   assert.equal(callsFor(h, '/conversation').length, 0);
-  for (const index of [6, 2, 5, 4]) {
-    const item = pending.get(`concept_${index}`); item.resolve(guidance(item.request)); await h.flush();
-    assert.equal(callsFor(h, '/conversation').length, 0, 'Every focus concept must have guidance before the summary starts');
-  }
-  const last = pending.get('concept_3'); last.resolve(guidance(last.request)); await h.flush();
+  const first = pending.get('concept_3'); first.resolve(guidance(first.request)); await h.flush();
+  assert.equal(callsFor(h, '/conversation').length, 0, 'Every focus concept must have guidance before the summary starts');
+  const last = pending.get('concept_2'); last.resolve(guidance(last.request)); await h.flush();
   assert.deepEqual(body(callsFor(h, '/conversation')[0]).steps.map(step => step.conceptKey), [
-    'concept_1', 'concept_2', 'concept_3', 'concept_4', 'concept_5', 'concept_6',
+    'concept_1', 'concept_2', 'concept_3',
   ]);
-  assert.deepEqual(ready.map(item => item.selected.concept_key), ['concept_6', 'concept_2', 'concept_5', 'concept_4', 'concept_3']);
+  assert.deepEqual(ready.map(item => item.selected.concept_key), ['concept_3', 'concept_2']);
   assert.equal(h.calls.some(call => call.url.includes('conversation-steps')), false);
   assert.equal(callsFor(h, '/speech').length, 1);
 });
@@ -91,7 +89,7 @@ test('stopping or unmounting while focus guidance is pending aborts every reques
       const h = harness({ props: { steps: [], focus: focus(), onStepReady: (...args) => ready.push(args) },
         fetcher: requests((request, options) => new Promise(resolve => pending.push({ request, options, resolve }))) });
       t.after(() => h.unmount()); await h.flush();
-      assert.equal(pending.length, 6);
+      assert.equal(pending.length, 3);
       if (operation === 'stop') await h.click('Stop coach');
       else h.unmount();
       assert.ok(pending.every(item => item.options.signal.aborted));

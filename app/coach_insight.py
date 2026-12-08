@@ -18,8 +18,8 @@ from .pillar_config import pillar_label
 _PILLAR_ORDER = ("reflection", "purpose", "resilience", "recovery", "nutrition", "training")
 _INTRO_SOURCE_TYPES = ("app_intro", "assessment_intro")
 _INSIGHT_CACHE_KEY = "coach_home_insight_cache"
-_INSIGHT_REVIEW_VERSION = 12
-_INSIGHT_FOCUS_LIMIT = 6
+_INSIGHT_REVIEW_VERSION = 13
+_INSIGHT_FOCUS_LIMIT = 3
 _WORKING_ON_PREF_PREFIX = "insight_working_on:"
 _SNAPSHOT_VERSION = 1
 
@@ -163,7 +163,7 @@ def _rank_off_track_concepts(candidates: list[dict[str, Any]]) -> list[dict[str,
 
 
 def _lowest_scoring_concepts(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Select the six lowest current scores not already being worked on."""
+    """Select the three lowest current scores not already being worked on."""
     return _rank_off_track_concepts(candidates)[:_INSIGHT_FOCUS_LIMIT]
 
 
@@ -820,7 +820,7 @@ def get_insight_selection_report(user_id: int) -> dict[str, Any]:
         reason = (
             "Working on" if item.get("is_working_on") else
             "Selected" if identity in selected_keys else
-            "Outside lowest six" if eligible else
+            "Outside lowest three" if eligible else
             "Recorded check-ins on track" if item.get("status") == "on_track" and item.get("current_score") is not None and item["current_score"] < 80 and item.get("checkin_on_track") is True else
             "On track" if item.get("status") == "on_track" else
             "Not applicable" if item.get("status") == "not_applicable" else "Not scored"
@@ -842,7 +842,7 @@ def get_insight_selection_report(user_id: int) -> dict[str, Any]:
         "user_id": int(user_id),
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "week": {"start": selection["review"]["week_start_date"], "through": selection["review"]["through_date"]},
-        "selection_rule": "The six lowest scored concepts below 80 across selected pillars, excluding concepts marked Working on and those whose recorded scored check-ins are all on track. Scored earlier questions are included; missing and not-applicable answers are excluded.",
+        "selection_rule": "The three lowest scored concepts below 80 across selected pillars, excluding concepts marked Working on and those whose recorded scored check-ins are all on track. Scored earlier questions are included; missing and not-applicable answers are excluded.",
         "review": selection["review"],
         "selected_concepts": selection["available_concepts"],
         "working_on_concepts": selection["working_on_concepts"],
