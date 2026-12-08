@@ -110,10 +110,10 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       require(name) {
         if (name === 'react') return react;
         if (name.endsWith('.module.css')) return { default: styles };
-        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps, focus }) {
+        if (name === '@/components/InsightConversationCard') return { default: function InsightConversationCard({ userId, steps, focus, interactive }) {
           const [playing, setPlaying] = react.useState(true);
           react.useEffect(() => { voiceLifecycles.mounts++; return () => { voiceLifecycles.unmounts++; }; }, []);
-          return require('react/jsx-runtime').jsx('div', { id: 'coach-insight-voice-controls', 'aria-label': 'Coach insight controls', 'data-user-id': userId, 'data-steps': steps, 'data-focus': focus,
+          return require('react/jsx-runtime').jsx('div', { id: 'coach-insight-voice-controls', 'aria-label': 'Coach insight controls', 'data-user-id': userId, 'data-steps': steps, 'data-focus': focus, 'data-interactive': interactive,
             children: require('react/jsx-runtime').jsx('button', { 'aria-label': playing ? 'Stop coach' : 'Start coach', 'aria-pressed': playing, onClick: () => setPlaying(value => !value) }) });
         } };
         if (name.startsWith('@/')) {
@@ -210,6 +210,7 @@ function componentHarness(componentPath, request, initialProps = {}, options = {
       const controls = all(tree, node => node.type === 'div' && node.props.id === 'coach-insight-voice-controls')[0];
       return controls?.props['data-focus'] ? JSON.parse(JSON.stringify(controls.props['data-focus'])) : null;
     },
+    conversationInteractive: () => all(tree, node => node.type === 'div' && node.props.id === 'coach-insight-voice-controls')[0]?.props['data-interactive'],
     voiceToolbarButtons: () => {
       const toolbar = all(tree, node => node.type === 'div' &&
         all(node, child => child.props?.id === 'coach-insight-voice-controls').length &&
@@ -299,6 +300,7 @@ test('voice starts from the header with Suggested steps and all unopened focus c
   const rows = h.rows();
   const carouselHost = h.carousel().host;
   await h.click('Talk through small steps');
+  assert.equal(h.conversationInteractive(), false, 'Insights exposes only the spoken summary, with no microphone');
   assert.deepEqual(h.conversation(), { userId: '42', steps: [
     { pillarKey: 'purpose', conceptKey: 'concept_1', guidanceGeneratedAt: '2026-11-18T10:00:00Z', label: 'Concept 1' },
   ] });
