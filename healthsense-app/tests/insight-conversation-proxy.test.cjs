@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 const ENV = { API_BASE_URL: 'https://api.example.test/', ADMIN_API_TOKEN: 'never-forward', ADMIN_USER_ID: '1' };
-const VOICES = ['en-GB-SoniaNeural', 'en-GB-LibbyNeural', 'en-GB-RyanNeural'];
+const VOICES = ['en-GB-SoniaNeural', 'en-GB-LibbyNeural', 'en-GB-RyanNeural', 'en-GB-ThomasNeural'];
 const CONFIG = {
   voices: VOICES.map(id => ({ id, label: `${id.slice(6, -6)} · British English` })),
   default_voice: 'en-GB-SoniaNeural', conversation_available: true, speech_available: true,

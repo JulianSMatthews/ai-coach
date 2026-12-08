@@ -136,6 +136,10 @@ function harness(coachRequest = async body => ({ source: 'ai', pillar_key: body.
   };
   return {
     calls, focused, flush, text: () => text(tree),
+    checkins: () => all(tree, node => node.type === 'td' && node.props['data-checkin-date']).map(node => ({
+      date: node.props['data-checkin-date'], pillar: node.props['data-checkin-pillar'], state: node.props['data-checkin-state'], label: node.props['aria-label'],
+    })),
+    checkinDates: () => all(tree, node => node.type === 'time').map(node => ({ date: node.props.dateTime, label: node.props['aria-label'], text: text(node).trim() })),
     pillarMarks: () => all(tree, node => node.props?.['data-pillar-key']).map(node => ({
       key: node.props['data-pillar-key'], state: node.props['data-score-state'], type: node.type,
       disabled: Boolean(node.props.disabled), interactive: typeof node.props.onClick === 'function',
@@ -186,6 +190,76 @@ function mondayProgress(url) {
   }
   return data;
 }
+
+function withCheckinDays(data, states = {}) {
+  data.pillars.forEach(pillar => {
+    pillar.days = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(`${data.week.start}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + index);
+      const iso = date.toISOString().slice(0, 10);
+      const state = iso > data.week.through ? 'future' : (states[pillar.pillar_key]?.[index] || 'missing');
+      return { date: iso, label: date.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }),
+        complete: state === 'complete', has_entries: ['complete', 'partial'].includes(state), is_future: state === 'future' };
+    });
+    pillar.completed_days_count = pillar.days.filter(day => day.complete).length;
+    pillar.elapsed_days = data.week.elapsed_days;
+  });
+  return data;
+}
+
+test('progress shows dated daily completion for each selected pillar and keeps partial and upcoming days distinct', async t => {
+  const data = withCheckinDays(sample(), { purpose: ['complete', 'partial', 'missing'], resilience: ['missing', 'missing', 'complete'] });
+  const h = harness(undefined, data); t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.checkins().length, 14);
+  assert.deepEqual(h.checkins().filter(day => day.pillar === 'purpose').map(day => day.state), ['complete', 'partial', 'missing', 'future', 'future', 'future', 'future']);
+  assert.deepEqual(h.checkinDates().map(day => day.date), ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-21', '2026-11-22']);
+  assert.match(h.checkins()[0].label, /Purpose, Monday,? 16 November 2026: Check-in complete/);
+  assert.match(h.text(), /Daily check-ins.*2026/);
+  assert.match(h.text(), /1\s*\/\s*3\s+days/);
+  assert.equal(h.checkins().some(day => day.pillar === 'training'), false);
+  await h.click('Purpose:');
+  assert.equal(h.checkins().length, 7);
+  assert.ok(h.checkins().every(day => day.pillar === 'purpose'));
+  assert.equal(h.calls.length, 1, 'Daily completion is included in the progress response without another request');
+});
+
+test('previous-week completion uses that weeks exact dates and updates when swiping farther back', async t => {
+  const h = harness(undefined, url => withCheckinDays(mondayProgress(url), { purpose: ['complete', 'partial', 'missing', 'complete', 'missing', 'complete', 'complete'] }));
+  t.after(() => h.unmount()); await h.flush();
+  await h.click('Previous week');
+  const purpose = h.checkins().filter(day => day.pillar === 'purpose');
+  assert.deepEqual(purpose.map(day => day.date), ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-21', '2026-11-22']);
+  assert.equal(purpose.filter(day => day.state === 'complete').length, 4);
+  assert.equal(h.checkins().some(day => day.state === 'future'), false);
+  assert.match(h.text(), /4\s*\/\s*7\s+days/);
+  await h.swipe(100);
+  assert.equal(h.checkinDates()[0].date, '2026-11-09');
+  assert.equal(h.checkinDates().at(-1).date, '2026-11-15');
+  await h.click('Purpose:');
+  assert.match(h.checkins()[0].label, /Monday,? 9 November 2026/);
+});
+
+test('dated completion remains unambiguous across a month and year boundary', async t => {
+  const data = sample();
+  data.week = { start: '2026-12-28', end: '2027-01-03', through: '2027-01-03', elapsed_days: 7 };
+  withCheckinDays(data, { purpose: ['complete', 'complete', 'complete', 'complete', 'complete', 'complete', 'complete'] });
+  const h = harness(undefined, data); t.after(() => h.unmount()); await h.flush();
+  assert.match(h.text(), /2026\s*\/\s*2027/);
+  assert.match(h.checkinDates()[0].label, /28 December 2026/);
+  assert.match(h.checkinDates().at(-1).label, /3 January 2027/);
+  assert.ok(h.checkinDates().some(day => /Dec/.test(day.text)));
+  assert.ok(h.checkinDates().some(day => /Jan/.test(day.text)));
+});
+
+test('future completion flags cannot look checked in and older responses do not invent daily completion', async t => {
+  const data = withCheckinDays(sample());
+  data.pillars[0].days[6].complete = true;
+  data.pillars[0].days[6].is_future = false;
+  const h = harness(undefined, data); t.after(() => h.unmount()); await h.flush();
+  assert.equal(h.checkins().find(day => day.pillar === 'purpose' && day.date === '2026-11-22').state, 'future');
+  const older = harness(undefined, sample()); t.after(() => older.unmount()); await older.flush();
+  assert.equal(older.checkins().length, 0);
+});
 
 test('Monday progress can browse full previous weeks and return to this week without entering the future', async t => {
   const h = harness(undefined, mondayProgress); t.after(() => h.unmount()); await h.flush();

@@ -318,7 +318,7 @@ class InsightSpeechTests(unittest.TestCase):
     def test_config_exposes_only_curated_british_voices_without_separate_accents_or_generation(self):
         config = conversation.get_insight_voice_config()
         self.assertEqual([voice["id"] for voice in config["voices"]], [
-            "en-GB-SoniaNeural", "en-GB-LibbyNeural", "en-GB-RyanNeural",
+            "en-GB-SoniaNeural", "en-GB-LibbyNeural", "en-GB-RyanNeural", "en-GB-ThomasNeural",
         ])
         self.assertTrue(all("British English" in voice["label"] for voice in config["voices"]))
         self.assertEqual(config["default_voice"], "en-GB-SoniaNeural")
@@ -342,7 +342,7 @@ class InsightSpeechTests(unittest.TestCase):
         self.llm.assert_not_called()
 
     def test_tts_reads_selected_text_in_selected_british_voice_and_meters_azure_characters(self):
-        for voice in ("en-GB-SoniaNeural", "en-GB-LibbyNeural", "en-GB-RyanNeural"):
+        for voice in ("en-GB-SoniaNeural", "en-GB-LibbyNeural", "en-GB-RyanNeural", "en-GB-ThomasNeural"):
             with self.subTest(voice=voice):
                 self.assertEqual(conversation.generate_insight_speech(42, " Your small steps. ", voice), b"MP3 AUDIO")
                 self.assertEqual(self.provider.call_args.args, ("https://uksouth.tts.speech.microsoft.com/cognitiveservices/v1",))

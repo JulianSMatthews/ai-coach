@@ -2,6 +2,7 @@ export const COACH_VOICES = [
   { id: "en-GB-SoniaNeural", label: "Sonia · British English" },
   { id: "en-GB-LibbyNeural", label: "Libby · British English" },
   { id: "en-GB-RyanNeural", label: "Ryan · British English" },
+  { id: "en-GB-ThomasNeural", label: "Thomas · British English" },
 ] as const;
 
 export const DEFAULT_COACH_VOICE = "en-GB-SoniaNeural";

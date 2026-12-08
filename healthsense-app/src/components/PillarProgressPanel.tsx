@@ -89,6 +89,58 @@ function Coverage({ concept }: { concept: PillarProgressConcept }) {
   );
 }
 
+function CheckinWeek({ pillars, week }: { pillars: PillarProgressPillar[]; week: PillarProgressResponse["week"] }) {
+  const recordedPillars = pillars.filter((pillar) => Array.isArray(pillar.days) && pillar.days.length > 0);
+  if (!recordedPillars.length) return null;
+  const dates = Array.from({ length: 7 }, (_, index) => progressDateOffset(week.start, index));
+  const year = week.start.slice(0, 4) === week.end.slice(0, 4) ? week.start.slice(0, 4) : `${week.start.slice(0, 4)} / ${week.end.slice(0, 4)}`;
+  const format = (value: string, options: Intl.DateTimeFormatOptions) => new Date(`${value}T12:00:00Z`).toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
+  const fullDate = (value: string) => format(value, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const statusLabels = { complete: "Check-in complete", partial: "Partly checked in", missing: "No check-in", future: "Upcoming", unknown: "Completion unavailable" };
+  const statusMarks = { complete: "✓", partial: "◐", missing: "–", future: "·", unknown: "?" };
+  return (
+    <div className={styles.checkinWeek}>
+      <table className={styles.checkinTable}>
+        <caption className={styles.checkinCaption}>Daily check-ins <span>{year}</span></caption>
+        <thead>
+          <tr>
+            <th scope="col" className={styles.checkinPillarHeading}>Pillar</th>
+            {dates.map((value) => (
+              <th scope="col" key={value} className={styles.checkinDateHeading}>
+                <span>{format(value, { weekday: "short" })}</span>
+                <time dateTime={value} title={fullDate(value)} aria-label={fullDate(value)}>
+                  <span>{format(value, { day: "numeric" })}</span>
+                  <span>{format(value, { month: "short" })}</span>
+                </time>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {recordedPillars.map((pillar) => (
+            <tr key={pillar.pillar_key}>
+              <th scope="row" className={styles.checkinPillarLabel}>
+                <span>{pillar.label}</span>
+                <span className={styles.checkinCount}>{pillar.completed_days_count} / {pillar.elapsed_days} days</span>
+              </th>
+              {dates.map((value) => {
+                const day = pillar.days?.find((item) => item.date === value);
+                const status = value > week.through || day?.is_future ? "future" : !day ? "unknown" : day.complete ? "complete" : day.has_entries ? "partial" : "missing";
+                return (
+                  <td key={value} className={styles.checkinCell} data-checkin-date={value} data-checkin-pillar={pillar.pillar_key} data-checkin-state={status} aria-label={`${pillar.label}, ${fullDate(value)}: ${statusLabels[status]}`} title={`${fullDate(value)} · ${statusLabels[status]}`}>
+                    <span className={styles.checkinMarker} aria-hidden="true">{statusMarks[status]}</span>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className={styles.checkinLegend}><span>✓ Complete</span><span>◐ Partial</span><span>– No check-in</span>{dates.some((value) => value > week.through) ? <span>· Upcoming</span> : null}</p>
+    </div>
+  );
+}
+
 export default function PillarProgressPanel({ userId, initialPillarKey = null, onBack, onEditGoals }: PillarProgressPanelProps) {
   const [progress, setProgress] = useState<PillarProgressResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -350,6 +402,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
               </div>
               {weekNavigation}
             </div>
+            {progress ? <CheckinWeek pillars={[pillarDetail]} week={progress.week} /> : null}
             <section aria-label={`${pillarDetail.label} concepts`} className="mt-5 space-y-3">
               <div>
                 <h3 className="text-base font-semibold text-[var(--text-primary)]">Concept scores</h3>
@@ -468,6 +521,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
                     );
                   })}
                 </div>
+                <CheckinWeek pillars={progress.pillars} week={progress.week} />
                 <p className={styles.chartNote}>Scores reflect recorded check-ins. Missing and not-applicable answers are excluded.</p>
                 {overviewPillars.some((entry) => !entry.progress) ? (
                   <p className={styles.chartNote}>Choose your pillars in Preferences. Unselected pillars are not scored.</p>

@@ -10,6 +10,7 @@ const CONFIG = { voices: [
   { id: 'en-GB-SoniaNeural', label: 'Sonia · British English' },
   { id: 'en-GB-LibbyNeural', label: 'Libby · British English' },
   { id: 'en-GB-RyanNeural', label: 'Ryan · British English' },
+  { id: 'en-GB-ThomasNeural', label: 'Thomas · British English' },
 ], default_voice: 'en-GB-SoniaNeural', conversation_available: true, speech_available: true };
 
 function harness({ fetcher, props = {}, blockedAudio = false, pendingAudio = false, storage = new Map(), strictGesture = false, primeAudio = false, componentPath = 'src/components/InsightConversationCard.tsx' } = {}) {

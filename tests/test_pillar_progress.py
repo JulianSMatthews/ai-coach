@@ -81,6 +81,62 @@ class PillarProgressTests(unittest.TestCase):
         self.assertEqual(values['days'][-1]['date'], sunday.isoformat())
         self.generate.assert_not_called()
 
+    def test_daily_completion_markers_show_the_whole_week_and_distinguish_partial_empty_and_future(self):
+        tuesday = self.monday + timedelta(days=1)
+        self.rows['purpose'] = {
+            self.monday: self.day(values={'meaning_fulfilment': 0, 'values_alignment': 0, 'contribution_connection': 0}),
+            tuesday: {'values_alignment': self.day()['values_alignment']},
+            self.today: {'unrelated_question': SimpleNamespace(value_num=1, meta=None)},
+            self.today + timedelta(days=1): self.day(),
+        }
+        pillar = self.result()['pillars'][0]
+        self.assertEqual([item['date'] for item in pillar['days']], [
+            '2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-21', '2026-11-22',
+        ])
+        self.assertEqual([item['label'] for item in pillar['days']], ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
+        self.assertEqual([item['complete'] for item in pillar['days']], [True, False, False, False, False, False, False])
+        self.assertEqual([item['has_entries'] for item in pillar['days']], [True, True, False, False, False, False, False])
+        self.assertEqual([item['is_future'] for item in pillar['days']], [False, False, False, True, True, True, True])
+        self.assertEqual(pillar['completed_days_count'], sum(item['complete'] for item in pillar['days']))
+        self.assertEqual(pillar['completed_days_count'], 1)
+        self.generate.assert_not_called()
+
+    def test_historical_completion_markers_keep_the_selected_dates_and_include_sunday(self):
+        sunday = self.monday - timedelta(days=1)
+        previous_monday = tracker.start_of_week(sunday)
+        self.rows['purpose'] = {
+            previous_monday: self.day(),
+            previous_monday + timedelta(days=1): {'values_alignment': self.day()['values_alignment']},
+            sunday: self.day(),
+            self.today: self.day(),
+        }
+        pillar = progress.get_pillar_progress(1, anchor=sunday)['pillars'][0]
+        self.assertEqual(pillar['days'][0]['date'], '2026-11-09')
+        self.assertEqual(pillar['days'][-1], {
+            'date': '2026-11-15', 'label': 'Sun', 'complete': True, 'has_entries': True, 'is_future': False,
+        })
+        self.assertFalse(any(item['is_future'] for item in pillar['days']))
+        self.assertEqual(pillar['completed_days_count'], sum(item['complete'] for item in pillar['days']))
+        self.assertEqual(pillar['completed_days_count'], 2)
+
+    def test_completion_markers_follow_recorded_question_versions_including_retired_questions(self):
+        self.active = ['reflection']
+        old = self.day('reflection', version=1)
+        old['self_awareness'] = SimpleNamespace(value_num=0, meta={'question_set_version': 1})
+        new = self.day('reflection')
+        # A retired row alone is a partial old check-in, while a leftover row
+        # does not add a fourth requirement to a newly recorded check-in.
+        new['self_awareness'] = SimpleNamespace(value_num=0, meta={'question_set_version': 1})
+        self.rows['reflection'] = {
+            self.monday: old,
+            self.monday + timedelta(days=1): {'self_awareness': old['self_awareness']},
+            self.today: new,
+        }
+        pillar = self.result()['pillars'][0]
+        self.assertEqual([item['complete'] for item in pillar['days'][:3]], [True, False, True])
+        self.assertEqual([item['has_entries'] for item in pillar['days'][:3]], [True, True, True])
+        self.assertEqual(pillar['completed_days_count'], 2)
+
     def test_active_pillars_only_and_empty_optional_pillars_are_not_scored(self):
         self.active = ['reflection', 'purpose']
         self.rows['training'] = {self.today: self.day('training')}
@@ -120,6 +176,8 @@ class PillarProgressTests(unittest.TestCase):
         self.assertIsNone(concept['contribution_points'])
         self.assertTrue(concept['days'][-1]['not_applicable'])
         self.assertIsNone(concept['days'][0]['value_label'])
+        self.assertTrue(pillar['days'][2]['complete'])
+        self.assertTrue(pillar['days'][2]['has_entries'])
 
     def test_active_weekly_target_preserves_tracker_pace_scores_and_original_answers(self):
         self.rows['purpose'] = {
@@ -165,6 +223,8 @@ class PillarProgressTests(unittest.TestCase):
         concept = result['pillars'][0]['concepts'][-1]
         self.assertIsNone(concept['score'])
         self.assertIsNone(concept['latest_value_label'])
+        self.assertTrue(result['pillars'][0]['days'][2]['complete'])
+        self.assertTrue(result['pillars'][0]['days'][2]['has_entries'])
         with self.assertRaises(ValueError):
             progress.get_concept_coaching(1, 'purpose', 'contribution_connection')
         self.generate.assert_not_called()
@@ -206,6 +266,18 @@ class PillarProgressTests(unittest.TestCase):
         self.assertEqual(self.generate.call_count, 2)
         self.assertFalse(progress.get_concept_coaching(2, 'purpose', 'contribution_connection')['cached'])
         self.assertEqual(self.generate.call_count, 3)
+
+    def test_other_questions_completing_the_day_do_not_regenerate_selected_guidance(self):
+        full_day = self.day(values={'values_alignment': 0})
+        self.rows['purpose'] = {self.today: {'values_alignment': full_day['values_alignment']}}
+        first = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        self.assertFalse(self.result()['pillars'][0]['days'][2]['complete'])
+        self.rows['purpose'][self.today] = full_day
+        self.assertTrue(self.result()['pillars'][0]['days'][2]['complete'])
+        second = progress.get_concept_coaching(1, 'purpose', 'values_alignment')
+        self.assertTrue(second['cached'])
+        self.assertEqual(second['generated_at'], first['generated_at'])
+        self.assertEqual(self.generate.call_count, 1)
 
     def test_target_and_prompt_version_changes_invalidate_guidance(self):
         self.rows['purpose'] = {self.today: self.day()}

@@ -24,6 +24,7 @@ VOICES = (
     {"id": "en-GB-SoniaNeural", "label": "Sonia · British English"},
     {"id": "en-GB-LibbyNeural", "label": "Libby · British English"},
     {"id": "en-GB-RyanNeural", "label": "Ryan · British English"},
+    {"id": "en-GB-ThomasNeural", "label": "Thomas · British English"},
 )
 _PILLARS = {"reflection", "purpose", "resilience", "recovery", "nutrition", "training"}
 _logger = logging.getLogger(__name__)

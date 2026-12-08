@@ -42,13 +42,16 @@ test('changing a British voice saves only the member voice preference and never 
 });
 
 test('Listen explicitly plays a fixed sample in the selected British voice with mobile audio activated on the tap', async t => {
-  const h = panel({ strictGesture: true }); t.after(() => h.unmount()); await h.flush();
-  await h.change('Coach voice', 'en-GB-RyanNeural');
+  const storage = new Map();
+  const h = panel({ strictGesture: true, storage }); t.after(() => h.unmount()); await h.flush();
+  await h.change('Coach voice', 'en-GB-ThomasNeural');
+  assert.equal(h.field('Coach voice').value, 'en-GB-ThomasNeural');
+  assert.equal(storage.get('hs_insight_voice:42'), 'en-GB-ThomasNeural');
   await h.click('Listen to voice');
   assert.equal(speeches(h).length, 1);
   const body = JSON.parse(speeches(h)[0].options.body);
   assert.deepEqual(Object.keys(body).sort(), ['text', 'userId', 'voice']);
-  assert.equal(body.userId, '42'); assert.equal(body.voice, 'en-GB-RyanNeural');
+  assert.equal(body.userId, '42'); assert.equal(body.voice, 'en-GB-ThomasNeural');
   assert.match(body.text, /^Hello,/);
   assert.doesNotMatch(body.text, /You have a few small steps/);
   assert.equal(h.audio.length, 1); assert.equal(h.audio[0].unlocked, true); assert.equal(h.audio[0].playCalls, 1);

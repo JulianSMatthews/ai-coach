@@ -167,14 +167,26 @@ def get_pillar_progress(user_id: int, *, anchor: date | None = None, _coaching_c
                     "score_ceiling": definition.score_ceiling,
                 }
         score = tracker._week_score(entries, current_definitions, evaluations, elapsed_days)
+        pillar_days = []
+        for day in week_days:
+            day_rows = entries.get(day, {})
+            is_future = day > today
+            day_concepts = tracker._recorded_day_concepts(day_rows, current_definitions)
+            pillar_days.append({
+                "date": day.isoformat(), "label": day.strftime("%a"),
+                "complete": not is_future and tracker._day_complete(day_rows, current_definitions),
+                "has_entries": not is_future and any(item.concept_key in day_rows for item in day_concepts),
+                "is_future": is_future,
+            })
         pillars.append({
             "pillar_key": pillar_key, "label": pillar_label(pillar_key),
             "score": score, "status": _status(score),
-            "completed_days_count": sum(tracker._day_complete(entries.get(day, {}), current_definitions) for day in elapsed_days),
+            "completed_days_count": sum(day["complete"] for day in pillar_days),
             "scored_days_count": len(scored_days), "elapsed_days": len(elapsed_days),
             "score_explanation": _SCORE_EXPLANATION,
             "rounding_adjustment": round(score - sum(item["contribution_points"] or 0 for item in concepts), 2) if score is not None else 0,
             "concepts": concepts,
+            "days": pillar_days,
         })
     return {
         "user_id": int(user_id),

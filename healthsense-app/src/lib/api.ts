@@ -443,6 +443,14 @@ export type PillarProgressConcept = {
   days: PillarProgressDay[];
 };
 
+export type PillarProgressCheckinDay = {
+  date: string;
+  label: string;
+  complete: boolean;
+  has_entries: boolean;
+  is_future: boolean;
+};
+
 export type PillarProgressPillar = {
   pillar_key: string;
   label: string;
@@ -454,6 +462,7 @@ export type PillarProgressPillar = {
   score_explanation: string;
   rounding_adjustment: number | null;
   concepts: PillarProgressConcept[];
+  days?: PillarProgressCheckinDay[];
 };
 
 export type PillarProgressResponse = {
