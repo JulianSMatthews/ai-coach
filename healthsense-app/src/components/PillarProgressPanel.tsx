@@ -30,7 +30,6 @@ type PillarProgressPanelProps = {
   initialPillarKey?: string | null;
   onBack: () => void;
   onEditGoals: () => void;
-  onCheckin?: (pillarKey: string, date: string) => void;
 };
 
 type Selection = { pillar: PillarProgressPillar; concept: PillarProgressConcept };
@@ -90,7 +89,7 @@ function Coverage({ concept }: { concept: PillarProgressConcept }) {
   );
 }
 
-function CheckinWeek({ pillars, week, onCheckin }: { pillars: PillarProgressPillar[]; week: PillarProgressResponse["week"]; onCheckin?: PillarProgressPanelProps["onCheckin"] }) {
+function CheckinWeek({ pillars, week }: { pillars: PillarProgressPillar[]; week: PillarProgressResponse["week"] }) {
   const recordedPillars = pillars.filter((pillar) => Array.isArray(pillar.days) && pillar.days.length > 0);
   if (!recordedPillars.length) return null;
   const dates = Array.from({ length: 7 }, (_, index) => progressDateOffset(week.start, index));
@@ -127,19 +126,9 @@ function CheckinWeek({ pillars, week, onCheckin }: { pillars: PillarProgressPill
               {dates.map((value) => {
                 const day = pillar.days?.find((item) => item.date === value);
                 const status = value > week.through || day?.is_future ? "future" : !day ? "unknown" : day.complete ? "complete" : day.has_entries ? "partial" : "missing";
-                const canCheckin = onCheckin && (status === "missing" || status === "partial");
                 return (
                   <td key={value} className={styles.checkinCell} data-checkin-date={value} data-checkin-pillar={pillar.pillar_key} data-checkin-state={status} aria-label={`${pillar.label}, ${fullDate(value)}: ${statusLabels[status]}`} title={`${fullDate(value)} · ${statusLabels[status]}`}>
-                    {canCheckin ? (
-                      <button
-                        type="button"
-                        className={styles.checkinMarker}
-                        onClick={() => onCheckin(pillar.pillar_key, value)}
-                        aria-label={`${pillar.label}, ${fullDate(value)}: ${statusLabels[status]}. Complete check-in`}
-                      >
-                        <span aria-hidden="true">{statusMarks[status]}</span>
-                      </button>
-                    ) : <span className={styles.checkinMarker} aria-hidden="true">{statusMarks[status]}</span>}
+                    <span className={styles.checkinMarker} aria-hidden="true">{statusMarks[status]}</span>
                   </td>
                 );
               })}
@@ -152,7 +141,7 @@ function CheckinWeek({ pillars, week, onCheckin }: { pillars: PillarProgressPill
   );
 }
 
-export default function PillarProgressPanel({ userId, initialPillarKey = null, onBack, onEditGoals, onCheckin }: PillarProgressPanelProps) {
+export default function PillarProgressPanel({ userId, initialPillarKey = null, onBack, onEditGoals }: PillarProgressPanelProps) {
   const [progress, setProgress] = useState<PillarProgressResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -413,7 +402,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
               </div>
               {weekNavigation}
             </div>
-            {progress ? <CheckinWeek pillars={[pillarDetail]} week={progress.week} onCheckin={onCheckin} /> : null}
+            {progress ? <CheckinWeek pillars={[pillarDetail]} week={progress.week} /> : null}
             <section aria-label={`${pillarDetail.label} concepts`} className="mt-5 space-y-3">
               <div>
                 <h3 className="text-base font-semibold text-[var(--text-primary)]">Concept scores</h3>
@@ -532,7 +521,7 @@ export default function PillarProgressPanel({ userId, initialPillarKey = null, o
                     );
                   })}
                 </div>
-                <CheckinWeek pillars={progress.pillars} week={progress.week} onCheckin={onCheckin} />
+                <CheckinWeek pillars={progress.pillars} week={progress.week} />
                 <p className={styles.chartNote}>Scores reflect recorded check-ins. Missing and not-applicable answers are excluded.</p>
                 {overviewPillars.some((entry) => !entry.progress) ? (
                   <p className={styles.chartNote}>Choose your pillars in Preferences. Unselected pillars are not scored.</p>

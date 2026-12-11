@@ -240,34 +240,93 @@ test('a missed-day request loads exact-date check-in detail without using the hi
   assert.equal(cache.get('purpose:2026-11-03'), historical);
 });
 
-test('the progress-day action opens an editable dated tracker and closes the progress view', async () => {
-  let onCheckin;
+function daySelectionHarness(overrides = {}) {
+  const days = Array.from({ length: 7 }, (_, index) => ({
+    date: `2026-11-${16 + index}`, label: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][index],
+    complete: index === 2,
+  }));
+  // Tuesday is a partial pillar check-in: this concept has already been answered.
+  const week = days.map((day, index) => ({ ...day, is_active: index === 3, value_label: [1, 2].includes(index) ? 'Yes' : null }));
+  const state = { performance: true, date: null, swipeOffset: 20, detail: { old: true }, draft: { previous: 1 } };
+  const loads = [];
+  const context = {
+    require, exports: {}, Date, Boolean,
+    detail: { pillar: { current_date: '2026-11-21', today: '2026-11-21', label: 'Purpose' },
+      days: days.filter(day => day.date !== '2026-11-20') },
+    summary: { today: '2026-11-21' },
+    trackerPillarKey: 'purpose', activeDate: '2026-11-19', canEditActiveWeek: true,
+    loadingDetail: false, saving: false,
+    concept: { concept_key: 'values_alignment', label: 'Values', week }, conceptKey: 'values_alignment',
+    displayTheme: 'light',
+    circleDayTone: (_theme, _status, active) => active ? 'active-day-colors' : 'day-colors',
+    resolveTrackerDayStatus: () => null,
+    setPerformanceMode(value) { state.performance = value; },
+    setTrackerCheckinDate(value) { state.date = value; },
+    setHistorySwipeOffset(value) { state.swipeOffset = value; },
+    setDetail(value) { state.detail = value; },
+    setDraft(value) { state.draft = JSON.parse(JSON.stringify(value)); },
+    loadTrackerDetail: async (...args) => { loads.push(args); },
+    ...overrides,
+  };
+  context.canSelectTrackerDay = vm.runInNewContext(variableExpression(source, 'canSelectTrackerDay'), context);
+  context.selectTrackerDay = vm.runInNewContext(variableExpression(source, 'selectTrackerDay'), context);
+  let expression;
   function find(node) {
-    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'PillarProgressPanel') {
-      onCheckin = node.attributes.properties.find(attribute => attribute.name?.getText(source) === 'onCheckin')?.initializer.expression;
+    if (ts.isJsxExpression(node) && node.expression && /^\(concept\.week \|\| \[\]\)\.map/.test(node.expression.getText(source))) {
+      expression = node.expression.getText(source);
     }
     ts.forEachChild(node, find);
   }
   find(source);
-  assert.ok(onCheckin, 'Progress must connect its day action to the tracker');
-  const loads = [], state = { progressOpen: true, performance: true, selectedPillar: null, date: null };
-  const context = {
-    trackerDetailCacheRef: { current: new Map() },
-    setStreakSectionOpen() {}, setBiometricsModalOpen() {}, setGuidedTrackingActive() {},
-    setTrackerReturnSurface() {}, setDetail() {}, setDraft() {}, setDetailError() {}, setSaveError() {},
-    setObjectivesModalOpen(value) { state.progressOpen = value; },
-    setPerformanceMode(value) { state.performance = value; },
-    setSelectedPillarKey(value) { state.selectedPillar = value; },
-    setTrackerCheckinDate(value) { state.date = value; },
-    loadTrackerDetail: async (...args) => { loads.push(args); },
-  };
-  context.openTracker = vm.runInNewContext(variableExpression(source, 'openTracker'), context);
-  const select = vm.runInNewContext(ts.transpileModule(`(${onCheckin.getText(source)})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2017 },
-  }).outputText, context);
-  select('purpose', '2026-11-03');
-  assert.deepEqual(loads, [['purpose', undefined, '2026-11-03']]);
-  assert.deepEqual(state, { progressOpen: false, performance: false, selectedPillar: 'purpose', date: '2026-11-03' });
+  assert.ok(expression, 'The check-in must keep its existing concept week row');
+  const compiledDays = ts.transpileModule(`exports.tiles = (${expression});`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  return { state, loads, context, select: context.selectTrackerDay, tiles() { vm.runInNewContext(compiledDays, context); return context.exports.tiles; } };
+}
+
+test('the existing check-in day tiles select missing and partial days without changing the row layout', async () => {
+  const h = daySelectionHarness();
+  const tiles = h.tiles();
+  assert.equal(tiles.length, 7);
+  assert.ok(tiles.every(tile => tile.type === 'button' && tile.props.type === 'button'));
+  assert.deepEqual(Array.from(tiles, tile => Boolean(tile.props.disabled)), [false, false, true, true, true, false, true]);
+  for (const tile of tiles) {
+    assert.match(tile.props.className, /rounded-xl border px-1\.5 py-2 text-center text-\[10px\]/);
+    assert.deepEqual(Array.from(tile.props.children, child => child.type), ['p', 'p']);
+  }
+  assert.equal(tiles[3].props['aria-pressed'], true);
+  assert.match(tiles[0].props['aria-label'], /16 November 2026/);
+  tiles[1].props.onClick();
+  assert.deepEqual(h.loads, [['purpose', undefined, '2026-11-17']], 'An already answered concept can resume a partial pillar day');
+  assert.deepEqual(h.state, { performance: false, date: '2026-11-17', swipeOffset: 0, detail: null, draft: {} });
+});
+
+test('completed, future, unavailable and active editable days do not discard the current check-in', async () => {
+  for (const date of ['2026-11-18', '2026-11-22', '2026-11-20', '2026-11-19', undefined, 'invalid']) {
+    const h = daySelectionHarness();
+    await h.select(date);
+    assert.deepEqual(h.loads, [], String(date));
+    assert.deepEqual(h.state, { performance: true, date: null, swipeOffset: 20, detail: { old: true }, draft: { previous: 1 } });
+  }
+});
+
+test('loading or saving prevents check-in date changes, including clicks on stale tiles', async () => {
+  for (const overrides of [{ loadingDetail: true }, { saving: true }]) {
+    const h = daySelectionHarness(overrides);
+    assert.ok(h.tiles().every(tile => tile.props.disabled));
+    await h.select('2026-11-16');
+    assert.deepEqual(h.loads, []);
+    assert.deepEqual(h.state.draft, { previous: 1 });
+  }
+});
+
+test('a missing day in the Checkin history view can enter an editable exact-date check-in', async () => {
+  const h = daySelectionHarness({ activeDate: '2026-11-16', canEditActiveWeek: false });
+  await h.select('2026-11-16');
+  assert.deepEqual(h.loads, [['purpose', undefined, '2026-11-16']]);
+  assert.equal(h.state.performance, false);
+  assert.equal(h.state.date, '2026-11-16');
 });
 
 test('loading the home cards reads cached summaries without requesting generated coaching', async () => {

@@ -253,20 +253,6 @@ button.pillarColumn:focus-visible .pillarLabel {
   font-weight: 600;
 }
 
-button.checkinMarker {
-  appearance: none;
-  padding: 0;
-  background: transparent;
-  cursor: pointer;
-  font-family: inherit;
-  line-height: inherit;
-}
-
-button.checkinMarker:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .checkinCell[data-checkin-state="complete"] .checkinMarker {
   border-color: transparent;
   background: color-mix(in srgb, var(--accent) 16%, var(--surface));

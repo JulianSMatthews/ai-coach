@@ -3191,7 +3191,7 @@ export default function LatestAssessmentPanel({
   const openTracker = useCallback(async (
     pillarKey: string,
     anchorDate?: string,
-    options?: { guided?: boolean; returnSurface?: TrackerReturnSurface | null; performance?: boolean; checkinDate?: string },
+    options?: { guided?: boolean; returnSurface?: TrackerReturnSurface | null; performance?: boolean },
   ) => {
     const normalizedPillarKey = String(pillarKey || "").trim().toLowerCase();
     if (!normalizedPillarKey) return;
@@ -3202,9 +3202,9 @@ export default function LatestAssessmentPanel({
     setBiometricsModalOpen(false);
     setGuidedTrackingActive(guided);
     setTrackerReturnSurface(options?.returnSurface ?? null);
-    setTrackerCheckinDate(options?.checkinDate ?? null);
+    setTrackerCheckinDate(null);
     setSelectedPillarKey(normalizedPillarKey);
-    const cacheKey = options?.checkinDate ? `${normalizedPillarKey}:checkin:${options.checkinDate}` : `${normalizedPillarKey}:${anchorDate || "default"}`;
+    const cacheKey = `${normalizedPillarKey}:${anchorDate || "default"}`;
     if (!trackerDetailCacheRef.current.has(cacheKey)) {
       setDetail(null);
       setDraft({});
@@ -3220,8 +3220,27 @@ export default function LatestAssessmentPanel({
         }),
       );
     }
-    await loadTrackerDetail(normalizedPillarKey, anchorDate, options?.checkinDate);
+    await loadTrackerDetail(normalizedPillarKey, anchorDate);
   }, [loadTrackerDetail]);
+
+  const canSelectTrackerDay = (date?: string) => {
+    const currentDate = detail?.pillar?.current_date || detail?.pillar?.today || summary.today;
+    return Boolean(
+      date && currentDate && date <= currentDate && !loadingDetail && !saving &&
+      (date !== activeDate || !canEditActiveWeek) &&
+      detail?.days?.some((day) => day.date === date && day.complete === false),
+    );
+  };
+
+  const selectTrackerDay = async (date?: string) => {
+    if (!date || !canSelectTrackerDay(date)) return;
+    setPerformanceMode(false);
+    setTrackerCheckinDate(date);
+    setHistorySwipeOffset(0);
+    setDetail(null);
+    setDraft({});
+    await loadTrackerDetail(trackerPillarKey, undefined, date);
+  };
 
   const closeTracker = () => {
     detailRequestRef.current += 1;
@@ -4504,7 +4523,6 @@ export default function LatestAssessmentPanel({
           initialPillarKey={progressPillarKey}
           onBack={closeObjectivesModal}
           onEditGoals={() => void editWeeklyGoals()}
-          onCheckin={(pillarKey, date) => void openTracker(pillarKey, undefined, { checkinDate: date })}
         />
       ) : null}
 
@@ -4971,13 +4989,18 @@ export default function LatestAssessmentPanel({
                         <div className="mt-auto space-y-5">
                           <div className="grid grid-cols-7 gap-1.5">
                             {(concept.week || []).map((day) => (
-                              <div
+                              <button
                                 key={`${conceptKey}-${day.date}`}
-                                className={`rounded-xl border px-1.5 py-2 text-center text-[10px] ${circleDayTone(displayTheme, resolveTrackerDayStatus(concept, day), day.is_active)}`}
+                                type="button"
+                                onClick={() => void selectTrackerDay(day.date)}
+                                disabled={!canSelectTrackerDay(day.date)}
+                                aria-pressed={day.is_active === true}
+                                aria-label={`Check in for ${day.date ? new Date(`${day.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : day.label}${day.value_label ? `: ${day.value_label}` : ""}`}
+                                className={`cursor-pointer rounded-xl border px-1.5 py-2 text-center text-[10px] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default ${circleDayTone(displayTheme, resolveTrackerDayStatus(concept, day), day.is_active)}`}
                               >
                                 <p className="font-semibold">{day.label}</p>
                                 <p className="mt-1 truncate">{day.value_label || "-"}</p>
-                              </div>
+                              </button>
                             ))}
                           </div>
                           {canEditActiveWeek ? (

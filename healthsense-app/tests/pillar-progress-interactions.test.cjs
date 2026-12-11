@@ -226,53 +226,23 @@ test('progress shows dated daily completion for each selected pillar and keeps p
   assert.equal(h.calls.length, 1, 'Daily completion is included in the progress response without another request');
 });
 
-test('missing and partial days open the exact pillar and date from both progress views', async t => {
-  const selected = [];
-  const data = withCheckinDays(sample(), { purpose: ['missing', 'partial', 'complete'] });
-  const h = harness(undefined, data, { onCheckin: (...selection) => selected.push(selection) });
+test('daily completion stays display-only in progress overview, pillar detail and previous weeks', async t => {
+  const h = harness(undefined, url => withCheckinDays(mondayProgress(url), {
+    purpose: ['complete', 'partial', 'missing', 'complete', 'missing', 'complete', 'complete'],
+  }));
   t.after(() => h.unmount()); await h.flush();
-  const purposeDays = h.checkins().filter(day => day.pillar === 'purpose');
-  assert.deepEqual(purposeDays.map(day => day.buttons.length), [1, 1, 0, 0, 0, 0, 0]);
-  assert.equal(purposeDays[0].buttons[0].type, 'button');
-  assert.match(purposeDays[0].buttons[0].className, /checkinMarker/);
-  assert.match(purposeDays[0].buttons[0].label, /Monday,? 16 November 2026: No check-in\. Complete check-in$/);
-  await h.click(purposeDays[0].buttons[0].label);
+  const assertDisplayOnly = () => {
+    assert.ok(h.checkins().length > 0);
+    assert.ok(h.checkins().every(day => day.buttons.length === 0));
+    assert.ok(h.buttons().every(label => !/Complete check-in$/.test(label)));
+  };
+  assertDisplayOnly();
   await h.click('Purpose:');
-  const partial = h.checkins().find(day => day.date === '2026-11-17');
-  assert.match(partial.buttons[0].label, /Partly checked in\. Complete check-in$/);
-  await h.click(partial.buttons[0].label);
-  assert.deepEqual(selected, [['purpose', '2026-11-16'], ['purpose', '2026-11-17']]);
-  assert.equal(h.calls.length, 1, 'Selecting a day reuses the check-in form without requesting guidance');
-});
-
-test('historical missed days retain their exact dates when selected across weeks', async t => {
-  const selected = [];
-  const h = harness(undefined, url => withCheckinDays(mondayProgress(url)), {
-    onCheckin: (...selection) => selected.push(selection),
-  });
-  t.after(() => h.unmount()); await h.flush();
+  assertDisplayOnly();
   await h.click('Previous week');
-  let day = h.checkins().find(day => day.pillar === 'purpose' && day.date === '2026-11-16');
-  await h.click(day.buttons[0].label);
-  await h.click('Previous week');
-  day = h.checkins().find(day => day.pillar === 'resilience' && day.date === '2026-11-09');
-  await h.click(day.buttons[0].label);
-  assert.deepEqual(selected, [['purpose', '2026-11-16'], ['resilience', '2026-11-09']]);
-});
-
-test('completed, upcoming and unavailable days stay inactive and missing callbacks add no buttons', async t => {
-  const data = withCheckinDays(sample(), { purpose: ['complete', 'partial', 'missing'] });
-  data.pillars[1].days = data.pillars[1].days.filter(day => day.date !== '2026-11-16');
-  data.pillars[0].days[6].complete = true;
-  data.pillars[0].days[6].is_future = false;
-  const h = harness(undefined, data, { onCheckin() {} });
-  t.after(() => h.unmount()); await h.flush();
-  for (const day of h.checkins().filter(day => ['complete', 'future', 'unknown'].includes(day.state))) {
-    assert.equal(day.buttons.length, 0, `${day.pillar} ${day.date} must remain inactive`);
-  }
-  const readOnly = harness(undefined, data);
-  t.after(() => readOnly.unmount()); await readOnly.flush();
-  assert.ok(readOnly.checkins().every(day => day.buttons.length === 0));
+  assertDisplayOnly();
+  await h.click('Back to pillars');
+  assertDisplayOnly();
 });
 
 test('previous-week completion uses that weeks exact dates and updates when swiping farther back', async t => {
