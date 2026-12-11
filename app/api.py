@@ -8197,6 +8197,7 @@ def api_user_pillar_tracker_detail(
     pillar_key: str,
     request: Request,
     anchor_date: str | None = None,
+    checkin_date: str | None = None,
     skip_quote_generation: bool = True,
     x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
     x_admin_user_id: str | None = Header(None, alias="X-Admin-User-Id"),
@@ -8209,8 +8210,15 @@ def api_user_pillar_tracker_detail(
             raise HTTPException(status_code=400, detail="anchor_date must be YYYY-MM-DD")
     else:
         anchor = None
+    selected_day = None
+    if checkin_date is not None:
+        selected_day = parse_tracker_anchor(checkin_date)
+        if selected_day is None or selected_day.isoformat() != checkin_date:
+            raise HTTPException(status_code=400, detail="checkin_date must be YYYY-MM-DD")
     try:
-        return get_pillar_tracker_detail(user_id, pillar_key, anchor=anchor, skip_quote_generation=True)
+        return get_pillar_tracker_detail(
+            user_id, pillar_key, anchor=anchor, checkin_date=selected_day, skip_quote_generation=True
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

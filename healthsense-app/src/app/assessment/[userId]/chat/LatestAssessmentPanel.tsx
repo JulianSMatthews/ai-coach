@@ -1513,6 +1513,7 @@ export default function LatestAssessmentPanel({
   const [saving, setSaving] = useState(false);
   const [guidedTrackingActive, setGuidedTrackingActive] = useState(false);
   const [trackerReturnSurface, setTrackerReturnSurface] = useState<TrackerReturnSurface | null>(null);
+  const [trackerCheckinDate, setTrackerCheckinDate] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [assessmentReviewed, setAssessmentReviewed] = useState(initialAssessmentReviewed);
@@ -1639,7 +1640,7 @@ export default function LatestAssessmentPanel({
   const activeDate = String(detail?.pillar?.active_date || detail?.pillar?.today || "").trim();
   const canEditActiveWeek = !performanceMode && detail?.pillar?.is_editable !== false;
   const trackerPillarKey = String(detail?.pillar?.pillar_key || selectedPillarKey || "").trim().toLowerCase();
-  const viewingLastWeek = performanceMode || detail?.pillar?.is_current_week === false;
+  const viewingLastWeek = performanceMode || (!trackerCheckinDate && detail?.pillar?.is_current_week === false);
   const scorePeriodLabel = formatTrackerWeekRange(detail?.pillar?.week_start, detail?.pillar?.week_end);
   const historyWeeks = trackerWeekNavigation(detail?.pillar?.week_start, detail?.pillar?.current_date || summary.today);
   const wellbeingObjectiveItems = useMemo(
@@ -3134,9 +3135,9 @@ export default function LatestAssessmentPanel({
     };
   }, [assessmentReviewed, assessmentReviewSyncStarted, summaryPanelVisible, userId]);
 
-  const loadTrackerDetail = useCallback(async (pillarKey: string, anchorDate?: string) => {
+  const loadTrackerDetail = useCallback(async (pillarKey: string, anchorDate?: string, checkinDate?: string) => {
     const requestId = ++detailRequestRef.current;
-    const cacheKey = `${pillarKey}:${anchorDate || "default"}`;
+    const cacheKey = checkinDate ? `${pillarKey}:checkin:${checkinDate}` : `${pillarKey}:${anchorDate || "default"}`;
     const cachedDetail = trackerDetailCacheRef.current.get(cacheKey);
     setLoadingDetail(true);
     setDetailError(null);
@@ -3164,7 +3165,9 @@ export default function LatestAssessmentPanel({
     }
     try {
       const params = new URLSearchParams({ userId, skipQuoteGeneration: "true" });
-      if (anchorDate) {
+      if (checkinDate) {
+        params.set("checkinDate", checkinDate);
+      } else if (anchorDate) {
         params.set("anchorDate", anchorDate);
       }
       const res = await fetch(`/api/pillar-tracker/${encodeURIComponent(pillarKey)}?${params.toString()}`, {
@@ -3188,7 +3191,7 @@ export default function LatestAssessmentPanel({
   const openTracker = useCallback(async (
     pillarKey: string,
     anchorDate?: string,
-    options?: { guided?: boolean; returnSurface?: TrackerReturnSurface | null; performance?: boolean },
+    options?: { guided?: boolean; returnSurface?: TrackerReturnSurface | null; performance?: boolean; checkinDate?: string },
   ) => {
     const normalizedPillarKey = String(pillarKey || "").trim().toLowerCase();
     if (!normalizedPillarKey) return;
@@ -3199,8 +3202,9 @@ export default function LatestAssessmentPanel({
     setBiometricsModalOpen(false);
     setGuidedTrackingActive(guided);
     setTrackerReturnSurface(options?.returnSurface ?? null);
+    setTrackerCheckinDate(options?.checkinDate ?? null);
     setSelectedPillarKey(normalizedPillarKey);
-    const cacheKey = `${normalizedPillarKey}:${anchorDate || "default"}`;
+    const cacheKey = options?.checkinDate ? `${normalizedPillarKey}:checkin:${options.checkinDate}` : `${normalizedPillarKey}:${anchorDate || "default"}`;
     if (!trackerDetailCacheRef.current.has(cacheKey)) {
       setDetail(null);
       setDraft({});
@@ -3216,7 +3220,7 @@ export default function LatestAssessmentPanel({
         }),
       );
     }
-    await loadTrackerDetail(normalizedPillarKey, anchorDate);
+    await loadTrackerDetail(normalizedPillarKey, anchorDate, options?.checkinDate);
   }, [loadTrackerDetail]);
 
   const closeTracker = () => {
@@ -3225,6 +3229,7 @@ export default function LatestAssessmentPanel({
     setPerformanceMode(false);
     setGuidedTrackingActive(false);
     setTrackerReturnSurface(null);
+    setTrackerCheckinDate(null);
     setDetail(null);
     setDraft({});
     setDetailError(null);
@@ -4499,6 +4504,7 @@ export default function LatestAssessmentPanel({
           initialPillarKey={progressPillarKey}
           onBack={closeObjectivesModal}
           onEditGoals={() => void editWeeklyGoals()}
+          onCheckin={(pillarKey, date) => void openTracker(pillarKey, undefined, { checkinDate: date })}
         />
       ) : null}
 
@@ -4906,7 +4912,7 @@ export default function LatestAssessmentPanel({
                   >
                     <div>
                       {viewingLastWeek ? <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-[#625b52]">Previous week(s)</p> : null}
-                      <p className="text-lg font-semibold">{detail.pillar?.label}</p>
+                      <p className="text-lg font-semibold">{detail.pillar?.label}{trackerCheckinDate ? ` · ${new Date(`${trackerCheckinDate}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}` : ""}</p>
                       {viewingLastWeek && scorePeriodLabel ? (
                         <div className="mt-1 text-sm text-[#625b52]">
                           <p aria-live="polite">{scorePeriodLabel}</p>

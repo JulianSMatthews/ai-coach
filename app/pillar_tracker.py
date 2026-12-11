@@ -729,20 +729,30 @@ def _format_tracker_day_label(target_day: date, current_day: date) -> str:
     return f"{target_day.strftime('%a')} {target_day.day} {target_day.strftime('%b')}"
 
 
-def _contextualize_helper_text(helper: str, pillar_key: str, target_day: date, current_day: date) -> str:
+def _contextualize_helper_text(
+    helper: str, pillar_key: str, target_day: date, current_day: date, *, exact_day: bool = False
+) -> str:
     text = str(helper or "").strip()
     if not text:
         return text
     if target_day == current_day:
         return text
-    if target_day == current_day - timedelta(days=1) and _pillar_allows_yesterday_catchup(pillar_key):
-        return (
-            text.replace(" today?", " yesterday?")
-            .replace(" Today?", " Yesterday?")
-            .replace(" today", " yesterday")
-            .replace(" Today", " Yesterday")
-        )
-    return text
+    if not exact_day:
+        if target_day == current_day - timedelta(days=1) and _pillar_allows_yesterday_catchup(pillar_key):
+            return (
+                text.replace(" today?", " yesterday?")
+                .replace(" Today?", " Yesterday?")
+                .replace(" today", " yesterday")
+                .replace(" Today", " Yesterday")
+            )
+        return text
+    day_label = "yesterday" if target_day == current_day - timedelta(days=1) else "that day"
+    return (
+        text.replace("today", day_label)
+        .replace("Today", day_label.capitalize())
+        .replace("last night", "the night before")
+        .replace("Last night", "The night before")
+    )
 
 
 def start_of_week(anchor: date) -> date:
@@ -1959,6 +1969,8 @@ def _resolve_tracker_detail_context(
     current_day: date,
     required_concepts: tuple[PillarTrackerConceptDefinition, ...],
     entries_cache: dict[date, dict[date, dict[str, DailyPillarTrackerEntry]]],
+    *,
+    checkin_date: date | None = None,
 ) -> tuple[date, list[date]]:
     def cached_week_entries(anchor: date) -> dict[date, dict[str, DailyPillarTrackerEntry]]:
         week_start = start_of_week(anchor)
@@ -1971,6 +1983,9 @@ def _resolve_tracker_detail_context(
     last_week_entries = cached_week_entries(last_week_anchor)
     last_week_completed_days = _completed_days(last_week_entries, required_concepts)
     viewable_dates = ([last_week_anchor] if last_week_completed_days else []) + editable_dates
+    if checkin_date is not None:
+        # Keep history metadata, without resolving an unrelated anchor or default day.
+        return checkin_date, viewable_dates
     if (
         requested_anchor is not None
         and start_of_week(requested_anchor) < start_of_week(current_day)
@@ -2741,6 +2756,7 @@ def get_pillar_tracker_detail(
     pillar_key: str,
     anchor: date | None = None,
     *,
+    checkin_date: date | None = None,
     skip_quote_generation: bool = True,
 ) -> dict[str, Any]:
     started_at = time.perf_counter()
@@ -2757,6 +2773,8 @@ def get_pillar_tracker_detail(
     mark_stage("schema")
     key = str(pillar_key or "").strip().lower()
     current_day = tracker_today()
+    if checkin_date is not None and checkin_date > current_day:
+        raise ValueError("You can only check in for today or a past day.")
     required_concepts = tracker_concepts_for_pillar(key, user_id=int(user_id))
     mark_stage("concepts")
     entries_cache: dict[date, dict[date, dict[str, DailyPillarTrackerEntry]]] = {}
@@ -2767,6 +2785,7 @@ def get_pillar_tracker_detail(
         current_day,
         required_concepts,
         entries_cache,
+        checkin_date=checkin_date,
     )
     entries_by_day = entries_cache.get(start_of_week(resolved_anchor))
     if entries_by_day is None:
@@ -2779,8 +2798,11 @@ def get_pillar_tracker_detail(
         and anchor not in editable_dates
         and start_of_week(anchor) < start_of_week(current_day)
     )
-    is_editable = resolved_anchor in editable_dates and not historical_request
-    if key in _LEGACY_TRACKER_CONFIGS and not is_editable:
+    is_editable = checkin_date is not None or (resolved_anchor in editable_dates and not historical_request)
+    if key in _LEGACY_TRACKER_CONFIGS and checkin_date is not None:
+        # Resume the selected day's original question set, including partial check-ins.
+        required_concepts = _recorded_day_concepts(entries_by_day.get(resolved_anchor, {}), required_concepts)
+    elif key in _LEGACY_TRACKER_CONFIGS and not is_editable:
         historical_rows = entries_by_day.get(resolved_anchor) or next(iter(entries_by_day.values()), {})
         required_concepts = _recorded_day_concepts(historical_rows, required_concepts)
         required_concepts = _week_evaluation_concepts(required_concepts, entries_by_day)
@@ -2821,7 +2843,9 @@ def get_pillar_tracker_detail(
             {
                 "concept_key": concept_def.concept_key,
                 "label": concept_def.label,
-                "helper": _contextualize_helper_text(concept_def.helper, key, resolved_anchor, current_day),
+                "helper": _contextualize_helper_text(
+                    concept_def.helper, key, resolved_anchor, current_day, exact_day=checkin_date is not None
+                ),
                 "not_applicable": bool(today_eval.get("not_applicable")),
                 "target_label": resolved_target.target_label,
                 "target_source": resolved_target.source,
@@ -2912,7 +2936,11 @@ def get_pillar_tracker_detail(
             "week_end": week_days[-1].isoformat(),
             "today": current_day.isoformat(),
             "active_date": resolved_anchor.isoformat(),
-            "active_label": "Last week" if _is_last_week_anchor(resolved_anchor, current_day) else _format_tracker_day_label(resolved_anchor, current_day),
+            "active_label": (
+                "Last week"
+                if checkin_date is None and _is_last_week_anchor(resolved_anchor, current_day)
+                else _format_tracker_day_label(resolved_anchor, current_day)
+            ),
             "current_date": current_day.isoformat(),
             "yesterday_catchup_available": len(editable_dates) > 1,
             "is_editable": is_editable,
@@ -2961,15 +2989,8 @@ def save_pillar_tracker_day(
     current_day = tracker_today()
     resolved_date = score_date or current_day
     key = str(pillar_key or "").strip().lower()
-    editable_dates = _editable_tracker_dates_for_pillar(key, current_day=current_day)
-    if resolved_date not in editable_dates:
-        if _pillar_allows_yesterday_catchup(key):
-            if not _pillar_yesterday_catchup_is_time_limited(key):
-                raise ValueError(f"You can save {key} for today, or for yesterday.")
-            raise ValueError(
-                f"You can save {key} for today, or for yesterday before {_TRACKER_YESTERDAY_GRACE_HOUR}:00 local time."
-            )
-        raise ValueError("This pillar can only be saved for today.")
+    if resolved_date > current_day:
+        raise ValueError("You can only check in for today or a past day.")
     required_concepts = tracker_concepts_for_pillar(key, user_id=int(user_id))
     entries = entries or []
     question_set_version = _QUESTION_SET_VERSION
@@ -3074,4 +3095,6 @@ def save_pillar_tracker_day(
             required_concepts=required_concepts,
         )
         s.commit()
-    return get_pillar_tracker_detail(user_id, key, resolved_date, skip_quote_generation=skip_quote_generation)
+    return get_pillar_tracker_detail(
+        user_id, key, resolved_date, checkin_date=resolved_date, skip_quote_generation=skip_quote_generation
+    )

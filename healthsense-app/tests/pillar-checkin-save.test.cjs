@@ -123,6 +123,16 @@ test('saving completes while the cached summary remains pending without starting
   assert.deepEqual(h.scrolls, ['purpose']);
 });
 
+test('saving a missed historical day keeps its selected date and clears its separate detail cache', async () => {
+  const h = harness(undefined, { activeDate: '2026-11-03' });
+  h.cache.set('purpose:checkin:2026-11-03', {});
+  await h.save();
+  assert.equal(h.state.closed, true);
+  assert.equal(JSON.parse(h.calls[0].options.body).score_date, '2026-11-03');
+  assert.equal(h.events.find(event => event.type === 'healthsense-tracker-updated').detail.scoreDate, '2026-11-03');
+  assert.deepEqual([...h.cache.keys()], ['training:default']);
+});
+
 test('failed saves leave answers available and stop the saving state for a retry', async () => {
   const h = harness(async () => Response.json({ error: 'The server could not save this check-in.' }, { status: 503 }));
   await h.save();
@@ -198,6 +208,67 @@ function variableExpression(tree, name) {
     compilerOptions: { target: ts.ScriptTarget.ES2017 },
   }).outputText;
 }
+
+test('a missed-day request loads exact-date check-in detail without using the historical-week cache', async () => {
+  const historical = { pillar: { active_date: '2026-11-08', is_editable: false }, concepts: [] };
+  const catchup = { pillar: { active_date: '2026-11-03', is_editable: true }, concepts: [
+    { concept_key: 'values_alignment', value: 0 },
+    { concept_key: 'meaning_fulfilment', value: null },
+  ] };
+  const calls = [], applied = [], drafts = [], errors = [];
+  const cache = new Map([['purpose:2026-11-03', historical]]);
+  const load = vm.runInNewContext(variableExpression(source, 'loadTrackerDetail'), {
+    userId: '42', detailRequestRef: { current: 0 }, trackerDetailCacheRef: { current: cache },
+    URLSearchParams, Error,
+    setLoadingDetail() {}, setSaveError() {},
+    setDetailError(error) { errors.push(error); },
+    setDetail(detail) { applied.push(JSON.parse(JSON.stringify(detail))); },
+    setDraft(draft) { drafts.push(JSON.parse(JSON.stringify(draft))); },
+    normalizeError: (_text, fallback) => fallback,
+    fetch: async (url, options) => { calls.push({ url, options }); return Response.json(catchup); },
+  });
+  await load('purpose', undefined, '2026-11-03');
+  assert.deepEqual(errors, [null]);
+  assert.deepEqual(applied, [catchup], 'The week overview must not appear as the selected day');
+  assert.deepEqual(drafts, [{ values_alignment: 0 }], 'Partial answers, including zero, are restored');
+  const url = new URL(calls[0].url, 'https://app.test');
+  assert.equal(url.searchParams.get('checkinDate'), '2026-11-03');
+  assert.equal(url.searchParams.has('anchorDate'), false);
+  assert.equal(url.searchParams.get('skipQuoteGeneration'), 'true');
+  assert.equal(calls[0].options.method, 'GET');
+  assert.deepEqual(JSON.parse(JSON.stringify(cache.get('purpose:checkin:2026-11-03'))), catchup);
+  assert.equal(cache.get('purpose:2026-11-03'), historical);
+});
+
+test('the progress-day action opens an editable dated tracker and closes the progress view', async () => {
+  let onCheckin;
+  function find(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'PillarProgressPanel') {
+      onCheckin = node.attributes.properties.find(attribute => attribute.name?.getText(source) === 'onCheckin')?.initializer.expression;
+    }
+    ts.forEachChild(node, find);
+  }
+  find(source);
+  assert.ok(onCheckin, 'Progress must connect its day action to the tracker');
+  const loads = [], state = { progressOpen: true, performance: true, selectedPillar: null, date: null };
+  const context = {
+    trackerDetailCacheRef: { current: new Map() },
+    setStreakSectionOpen() {}, setBiometricsModalOpen() {}, setGuidedTrackingActive() {},
+    setTrackerReturnSurface() {}, setDetail() {}, setDraft() {}, setDetailError() {}, setSaveError() {},
+    setObjectivesModalOpen(value) { state.progressOpen = value; },
+    setPerformanceMode(value) { state.performance = value; },
+    setSelectedPillarKey(value) { state.selectedPillar = value; },
+    setTrackerCheckinDate(value) { state.date = value; },
+    loadTrackerDetail: async (...args) => { loads.push(args); },
+  };
+  context.openTracker = vm.runInNewContext(variableExpression(source, 'openTracker'), context);
+  const select = vm.runInNewContext(ts.transpileModule(`(${onCheckin.getText(source)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2017 },
+  }).outputText, context);
+  select('purpose', '2026-11-03');
+  assert.deepEqual(loads, [['purpose', undefined, '2026-11-03']]);
+  assert.deepEqual(state, { progressOpen: false, performance: false, selectedPillar: 'purpose', date: '2026-11-03' });
+});
 
 test('loading the home cards reads cached summaries without requesting generated coaching', async () => {
   const home = ts.createSourceFile('home.tsx', fs.readFileSync(path.join(__dirname,

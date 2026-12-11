@@ -87,8 +87,32 @@ class PillarTrackerSaveRouteTests(unittest.TestCase):
                 self.assertEqual(self.client.get("/users/42/pillar-tracker", params=query).status_code, 200)
                 self.assertEqual(self.client.get("/users/42/pillar-tracker/purpose", params=query).status_code, 200)
                 self.summary.assert_called_once_with(42, anchor=date(2026, 11, 21), skip_quote_generation=True)
-                self.detail.assert_called_once_with(42, "purpose", anchor=date(2026, 11, 21), skip_quote_generation=True)
+                self.detail.assert_called_once_with(
+                    42, "purpose", anchor=date(2026, 11, 21), checkin_date=None, skip_quote_generation=True,
+                )
                 self.refresh.assert_not_called()
+
+    def test_selected_catchup_date_is_forwarded_separately_from_history_anchor(self):
+        response = self.client.get("/users/42/pillar-tracker/purpose", params={
+            "anchor_date": "2026-11-16", "checkin_date": "2026-11-18",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.detail.assert_called_once_with(
+            42, "purpose", anchor=date(2026, 11, 16), checkin_date=date(2026, 11, 18),
+            skip_quote_generation=True,
+        )
+
+    def test_selected_catchup_date_must_be_iso_and_backend_validation_is_returned(self):
+        for invalid in ("", "yesterday", "20261118", "2026-02-30"):
+            with self.subTest(value=invalid):
+                response = self.client.get("/users/42/pillar-tracker/purpose", params={"checkin_date": invalid})
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertEqual(response.json()["detail"], "checkin_date must be YYYY-MM-DD")
+                self.detail.assert_not_called()
+        self.detail.side_effect = ValueError("You can only check in for today or a past day.")
+        response = self.client.get("/users/42/pillar-tracker/purpose", params={"checkin_date": "2026-11-22"})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("today or a past day", response.json()["detail"])
 
     def test_objective_saves_do_not_queue_automatic_generation(self):
         response = self.client.post("/users/42/weekly-objectives", json={

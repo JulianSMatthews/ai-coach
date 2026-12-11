@@ -64,6 +64,20 @@ test('opening tracker detail never asks the API to generate an insight', async (
   }
 });
 
+test('a missed-day detail request forwards its explicit date separately from history navigation', async () => {
+  const h = route('[pillar]/route.ts');
+  const response = await h.GET(request('/api/pillar-tracker/purpose?userId=42&checkinDate=2026-11-03'),
+    { params: Promise.resolve({ pillar: 'purpose' }) });
+  assert.equal(response.status, 200);
+  assert.equal(h.calls.length, 1);
+  const url = new URL(h.calls[0].url);
+  assert.equal(url.pathname, '/api/v1/users/42/pillar-tracker/purpose');
+  assert.equal(url.searchParams.get('checkin_date'), '2026-11-03');
+  assert.equal(url.searchParams.has('anchor_date'), false);
+  assert.equal(url.searchParams.get('skip_quote_generation'), 'true');
+  assert.equal(h.calls[0].options.headers['X-Session-Token'], 'member-session');
+});
+
 test('save proxy forwards answers while forcing generation off for current and older clients', async () => {
   const entries = [{ concept_key: 'meaning_fulfilment', value: 3 }];
   for (const flag of [{}, { skipQuoteGeneration: false }, { skip_quote_generation: false }]) {

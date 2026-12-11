@@ -49,12 +49,16 @@ export async function GET(
     const cookieHeader = request.headers.get("cookie") || "";
     const userId = String(url.searchParams.get("userId") || getCookieValue(cookieHeader, "hs_user_id") || "").trim();
     const anchorDate = String(url.searchParams.get("anchorDate") || "").trim();
+    const checkinDate = String(url.searchParams.get("checkinDate") || "").trim();
     if (!userId) {
       return NextResponse.json({ error: "userId is required" }, { status: 400 });
     }
     const params = new URLSearchParams();
     if (anchorDate) {
       params.set("anchor_date", anchorDate);
+    }
+    if (checkinDate) {
+      params.set("checkin_date", checkinDate);
     }
     params.set("skip_quote_generation", "true");
     const base = getBaseUrl();
